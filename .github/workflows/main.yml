@@ -44,7 +44,7 @@ jobs:
 
       - name: Create Android project
         run: |
-          mkdir -p app/src/main/java/com/smarttraderai/app
+          mkdir -p app/src/main/java/com/smarttraderai/app app/src/main/res/drawable
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -84,8 +84,8 @@ jobs:
                   applicationId = "com.smarttraderai.app"
                   minSdk = 23
                   targetSdk = 35
-                  versionCode = 2
-                  versionName = "2.0"
+                  versionCode = 3
+                  versionName = "3.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -95,6 +95,9 @@ jobs:
                   jvmTarget = "17"
               }
           }
+          dependencies {
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+          }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -103,6 +106,7 @@ jobs:
               <application
                   android:allowBackup="false"
                   android:label="Smart Trader AI"
+                  android:icon="@drawable/ic_smart_trader"
                   android:supportsRtl="true"
                   android:usesCleartextTraffic="false"
                   android:theme="@android:style/Theme.Material.NoActionBar">
@@ -116,6 +120,33 @@ jobs:
           </manifest>
           EOF
 
+          cat > app/src/main/res/drawable/ic_smart_trader.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <!-- An original, independent app mark: robot visor and a live-market pulse. -->
+              <path android:fillColor="#0B121E"
+                  android:pathData="M22,4 L86,4 Q104,4 104,22 L104,86 Q104,104 86,104 L22,104 Q4,104 4,86 L4,22 Q4,4 22,4 Z"/>
+              <path android:fillColor="#192B40"
+                  android:strokeColor="#F5C14D" android:strokeWidth="2"
+                  android:pathData="M24,9 L84,9 Q99,9 99,24 L99,84 Q99,99 84,99 L24,99 Q9,99 9,84 L9,24 Q9,9 24,9 Z"/>
+              <path android:fillColor="#F5C14D"
+                  android:pathData="M51,19 L57,19 L57,29 L51,29 Z M54,14 A4,4 0,1 1,54,22 A4,4 0,1 1,54,14 Z"/>
+              <path android:fillColor="#DCEAF3"
+                  android:pathData="M33,27 L75,27 Q87,27 87,39 L87,60 Q87,72 75,72 L33,72 Q21,72 21,60 L21,39 Q21,27 33,27 Z"/>
+              <path android:fillColor="#F5C14D"
+                  android:pathData="M16,42 L24,42 L24,59 L16,59 Q13,59 13,56 L13,45 Q13,42 16,42 Z M84,42 L92,42 Q95,42 95,45 L95,56 Q95,59 92,59 L84,59 Z"/>
+              <path android:fillColor="#0B121E"
+                  android:pathData="M35,34 L73,34 Q80,34 80,41 L80,58 Q80,65 73,65 L35,65 Q28,65 28,58 L28,41 Q28,34 35,34 Z"/>
+              <path android:strokeColor="#48DAA3" android:strokeWidth="4" android:strokeLineCap="round"
+                  android:pathData="M35,48 Q40,43 45,48 M63,48 Q68,43 73,48"/>
+              <path android:strokeColor="#F5C14D" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M48,57 L60,57"/>
+              <path android:strokeColor="#48DAA3" android:strokeWidth="3.5" android:strokeLineCap="round"
+                  android:strokeLineJoin="round" android:pathData="M19,91 L35,80 L46,86 L63,75 L74,80 L89,67 M79,67 L89,67 L89,77"/>
+          </vector>
+          EOF
+
           cat > app/src/main/java/com/smarttraderai/app/MainActivity.kt <<'EOF'
           package com.smarttraderai.app
 
@@ -124,6 +155,14 @@ jobs:
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
+          import android.os.SystemClock
+          import java.util.Locale
+          import java.util.concurrent.TimeUnit
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.Response
+          import okhttp3.WebSocket
+          import okhttp3.WebSocketListener
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.Paint
@@ -146,6 +185,7 @@ jobs:
               val closes: List<Double>, val at: Long) {
               val key get() = "$market:$symbol"
           }
+          data class Tick(val price: Double, val event: Long, val received: Long)
           data class Position(val key: String, val side: Int, val entry: Double,
               val qty: Double, val margin: Double, val fee: Double,
               val stop: Double, val target: Double)
@@ -161,6 +201,24 @@ jobs:
               private val pool = Executors.newSingleThreadExecutor()
               private val handler = Handler(Looper.getMainLooper())
               private val quotes = linkedMapOf<String,Quote>()
+              private val ticks = mutableMapOf<String,Tick>()
+              private val graph = mutableMapOf<String,MutableList<Double>>()
+              private val feeds = mutableMapOf<String,WebSocket>()
+              private val feedSeen = mutableMapOf<String,Long>()
+              private val retryAt = mutableMapOf<String,Long>()
+              private val delays = mutableMapOf<String,Long>()
+              private val markets = listOf("SPOT","FUTURES")
+              private val client = OkHttpClient.Builder()
+                  .connectTimeout(15,TimeUnit.SECONDS)
+                  .readTimeout(0,TimeUnit.SECONDS)
+                  .pingInterval(30,TimeUnit.SECONDS)
+                  .build()
+              private data class MarketViews(val price: TextView, val info: TextView,
+                  val chart: View, val caption: TextView, val buy: Button, val sell: Button?)
+              private val marketViews = mutableMapOf<String,MarketViews>()
+              private val pnlViews = mutableMapOf<String,TextView>()
+              private val closeButtons = mutableMapOf<String,Button>()
+              private var restStatus = "بانتظار تحليل الشموع"
               private val positions = linkedMapOf<String,Position>()
               private val last = mutableMapOf<String,Long>()
               private val history = mutableListOf<String>()
@@ -188,11 +246,44 @@ jobs:
                       }
                   }
               }
+              private val uiTimer = object : Runnable {
+                  override fun run() {
+                      if (!active) return
+                      val now=SystemClock.elapsedRealtime()
+                      for(m in markets) {
+                          val ws=feeds[m]
+                          if(ws!=null && now-(feedSeen[m] ?: now)>30000L) failFeed(m,ws)
+                          if(!feeds.containsKey(m) && now >= (retryAt[m] ?: 0L)) connect(m)
+                          for(sym in symbols) {
+                              val k="$m:$sym"
+                              val t=ticks[k]
+                              if(live(t)) {
+                                  val series=graph.getOrPut(k) { mutableListOf() }
+                                  series.add(t!!.price)
+                                  if(series.size>120) series.removeAt(0)
+                              } else {
+                                  graph.remove(k)
+                              }
+                          }
+                      }
+                      autoCycle()
+                      updateLiveViews()
+                      handler.postDelayed(this,1000L)
+                  }
+              }
               private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
               private fun money(n: Double) = fmt.format(n)
               private fun signal(q: Quote) = when(q.signal) { 1 -> "شراء محتمل"; -1 -> "بيع محتمل"; else -> "انتظار" }
               private fun side(n: Int) = if(n == 1) "شراء" else "بيع على المكشوف"
-              private fun fresh(q: Quote?) = q != null && System.currentTimeMillis()-q.at in 0L..120000L
+              private fun live(t: Tick?) = t!=null && SystemClock.elapsedRealtime()-t.received in 0L..10000L &&
+                  System.currentTimeMillis()-t.event in -10000L..30000L
+              private fun indicatorFresh(q: Quote?,t: Tick?): Boolean {
+                  if(q==null || !live(t)) return false
+                  return System.currentTimeMillis()-q.at in 0L..180000L &&
+                      q.candle == (t!!.event/900000L)*900000L-900000L
+              }
+              private fun mayOpen(k: String): Boolean = active && !riskBlocked() &&
+                  live(ticks[k]) && indicatorFresh(quotes[k],ticks[k])
               private fun riskBlocked() = realized <= -50.0
 
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -217,8 +308,25 @@ jobs:
                   }
                   setContentView(scroll)
                   scroll.requestApplyInsets()
-                  label(page,"Smart Trader AI",27,gold,true)
-                  label(page,"المتداول الذكي  •  محاكاة فقط  •  1x",14,green,true)
+                  val brand=LinearLayout(this).apply {
+                      orientation=LinearLayout.HORIZONTAL
+                      gravity=Gravity.CENTER_VERTICAL
+                      setPadding(0,dp(6),0,dp(12))
+                  }
+                  val logo=ImageView(this).apply {
+                      setImageResource(R.drawable.ic_smart_trader)
+                      contentDescription="شعار المتداول الذكي"
+                      scaleType=ImageView.ScaleType.FIT_CENTER
+                  }
+                  brand.addView(logo,LinearLayout.LayoutParams(dp(76),dp(76)))
+                  val brandText=LinearLayout(this).apply {
+                      orientation=LinearLayout.VERTICAL
+                      setPadding(dp(10),0,dp(10),0)
+                  }
+                  brand.addView(brandText,LinearLayout.LayoutParams(0,-2,1f))
+                  label(brandText,"Smart Trader AI",23,gold,true)
+                  label(brandText,"المتداول الذكي • V3 • محاكاة فقط 1x",13,green,true)
+                  page.addView(brand)
                   val balanceCard = card(page)
                   label(balanceCard,"المحفظة الافتراضية",17,muted,true)
                   summary = label(balanceCard,"",19,Color.WHITE,true)
@@ -233,12 +341,12 @@ jobs:
                               isChecked = false
                               note("الحد التراكمي للخسارة يمنع فتح الصفقات")
                           }
-                          if (auto) load()
+                          if (auto) autoCycle()
                       }
                   }
                   page.addView(autoSwitch)
                   val controls = LinearLayout(this)
-                  refresh = button("تحديث الآن") { load() }
+                  refresh = button("تحديث المؤشرات") { load() }
                   controls.addView(refresh, weighted())
                   controls.addView(button("إيقاف الآلي") { auto = false; autoSwitch.isChecked = false; note("تم إيقاف فتح الصفقات الآلية") },weighted())
                   page.addView(controls)
@@ -262,25 +370,37 @@ jobs:
                               cash=1000.0; realized=0.0; save(); render()
                           }.show()
                   })
-                  label(page,"لا يوجد اتصال بحساب Binance أو تنفيذ حقيقي. الأسعار والإشارات للتجربة فقط. التحديث الآلي يعمل أثناء ظهور التطبيق؛ وقف الخسارة ليس مضموناً بين التحديثات.",13,muted)
+                  label(page,"بيانات عامة من Binance، تطبيق مستقل للمحاكاة فقط. السعر والرسم يتحدثان أثناء فتح التطبيق، والمؤشرات من شموع مغلقة كل 15 دقيقة. لا توجد أوامر حقيقية، ولا تعمل المراقبة عند إغلاق التطبيق أو فقد البث.",13,muted)
                   render()
               }
               override fun onStart() {
                   super.onStart()
                   active=true
                   handler.removeCallbacks(timer)
+                  handler.removeCallbacks(uiTimer)
+                  for(m in markets) connect(m)
                   handler.post(timer)
+                  handler.post(uiTimer)
               }
               override fun onStop() {
                   active=false; auto=false
                   autoSwitch.isChecked=false
                   generation++
                   handler.removeCallbacks(timer)
+                  handler.removeCallbacks(uiTimer)
+                  val oldFeeds=feeds.values.toList()
+                  feeds.clear()
+                  oldFeeds.forEach { it.cancel() }
+                  ticks.clear(); graph.clear(); feedSeen.clear(); retryAt.clear(); delays.clear()
+                  render()
                   super.onStop()
               }
               override fun onDestroy() {
                   handler.removeCallbacksAndMessages(null)
                   pool.shutdownNow()
+                  client.dispatcher.cancelAll()
+                  client.connectionPool.evictAll()
+                  client.dispatcher.executorService.shutdown()
                   super.onDestroy()
               }
               private fun vertical(parent: LinearLayout): LinearLayout = LinearLayout(this).apply {
@@ -308,43 +428,130 @@ jobs:
               }
               private fun weighted()=LinearLayout.LayoutParams(0,-2,1f)
               private fun note(s: String)=Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
+              private fun connect(m: String) {
+                  if(!active || feeds.containsKey(m)) return
+                  val streams=symbols.joinToString("/") { it.lowercase(Locale.US)+"@miniTicker" }
+                  // Public market data only. Futures regular market streams use the routed /market path.
+                  val base=if(m=="SPOT") "wss://stream.binance.com:443/stream?streams="
+                           else "wss://fstream.binance.com/market/stream?streams="
+                  feedSeen[m]=SystemClock.elapsedRealtime()
+                  val request=Request.Builder().url(base+streams).build()
+                  val listener=object: WebSocketListener() {
+                      override fun onOpen(webSocket: WebSocket,response: Response) {
+                          handler.post {
+                              if(active && feeds[m]===webSocket) feedSeen[m]=SystemClock.elapsedRealtime()
+                          }
+                      }
+                      override fun onMessage(webSocket: WebSocket,text: String) {
+                          try {
+                              val json=JSONObject(text)
+                              val d=json.optJSONObject("data") ?: json
+                              val symbol=d.getString("s")
+                              val price=d.getDouble("c")
+                              val event=d.getLong("E")
+                              val tick=Tick(price,event,SystemClock.elapsedRealtime())
+                              if(symbol !in symbols || !price.isFinite() || price<=0) return
+                              handler.post {
+                                  if(active && feeds[m]===webSocket && live(tick)) {
+                                      val k="$m:$symbol"
+                                      val previous=ticks[k]
+                                      if(previous==null || tick.event>=previous.event) {
+                                          feedSeen[m]=SystemClock.elapsedRealtime()
+                                          delays[m]=2000L
+                                          ticks[k]=tick
+                                          checkStop(k,tick)
+                                      }
+                                  }
+                              }
+                          } catch (_: Exception) { }
+                      }
+                      override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) {
+                          handler.post { failFeed(m,webSocket) }
+                      }
+                      override fun onClosed(webSocket: WebSocket,code: Int,reason: String) {
+                          handler.post { failFeed(m,webSocket) }
+                      }
+                      override fun onClosing(webSocket: WebSocket,code: Int,reason: String) {
+                          webSocket.close(1000,null)
+                          handler.post { failFeed(m,webSocket) }
+                      }
+                  }
+                  feeds[m]=client.newWebSocket(request,listener)
+              }
+              private fun failFeed(m: String,ws: WebSocket) {
+                  if(feeds[m]!==ws) return
+                  feeds.remove(m)
+                  ws.cancel()
+                  for(sym in symbols) {
+                      ticks.remove("$m:$sym"); graph.remove("$m:$sym")
+                  }
+                  val delay=delays[m] ?: 2000L
+                  retryAt[m]=SystemClock.elapsedRealtime()+delay
+                  delays[m]=(delay*2).coerceAtMost(60000L)
+              }
+              private fun checkStop(k: String,t: Tick) {
+                  val p=positions[k] ?: return
+                  if(!live(t)) return
+                  val stopped=if(p.side==1) t.price<=p.stop else t.price>=p.stop
+                  val target=if(p.side==1) t.price>=p.target else t.price<=p.target
+                  if(stopped || target) {
+                      close(p,t,if(stopped) "وقف الخسارة" else "جني الأرباح")
+                      if(riskBlocked()) { auto=false; autoSwitch.isChecked=false }
+                      save(); render()
+                  }
+              }
+              private fun autoCycle() {
+                  if(!active || !auto) return
+                  if(riskBlocked()) { auto=false; autoSwitch.isChecked=false; return }
+                  // Do not start new simulated orders with missing or stale market/indicator data.
+                  val keys=markets.flatMap { m -> symbols.map { "$m:$it" } }
+                  if(!keys.all { mayOpen(it) }) {
+                      // Existing stops are still monitored for any symbol with a fresh live tick.
+                      return
+                  }
+                  var changed=false
+                  for(k in keys) {
+                      val q=quotes[k] ?: continue
+                      val p=positions[k] ?: continue
+                      val tick=ticks[k] ?: continue
+                      if(q.signal == -p.side) {
+                          close(p,tick,"انعكاس الإشارة")
+                          changed=true
+                      }
+                  }
+                  for(k in keys) {
+                      val q=quotes[k] ?: continue
+                      if(q.signal!=0 && !(q.market=="SPOT" && q.signal<0)) {
+                          val sizeBefore=positions.size
+                          open(k,q.signal,false)
+                          if(positions.size>sizeBefore) changed=true
+                      }
+                  }
+                  if(riskBlocked()) { auto=false; autoSwitch.isChecked=false }
+                  if(changed) { save(); render() }
+              }
               private fun load() {
                   if(busy || !active) return
                   busy=true; refresh.isEnabled=false
                   val token=generation
-                  status.text="جارٍ تحديث بيانات Binance..."
+                  restStatus="جارٍ تحليل الشموع..."
                   pool.execute {
                       val batch=mutableListOf<Quote>()
-                      val failures=mutableListOf<String>()
-                      for(m in listOf("SPOT","FUTURES")) for(s in symbols) {
+                      for(m in markets) for(s in symbols) {
                           try { batch.add(analyze(m,s)) }
-                          catch(e: Exception) { failures.add("$m $s") }
+                          catch (_: Exception) { }
                       }
                       runOnUiThread {
                           if(isDestroyed) return@runOnUiThread
                           busy=false; refresh.isEnabled=true
-                          if(!active || generation != token) return@runOnUiThread
-                          quotes.clear()
+                          if(!active || generation!=token) {
+                              if(active) load()
+                              return@runOnUiThread
+                          }
                           batch.forEach { quotes[it.key]=it }
-                          batch.forEach { q ->
-                              val p=positions[q.key] ?: return@forEach
-                              if(!fresh(q)) return@forEach
-                              val stopped=if(p.side==1) q.price<=p.stop else q.price>=p.stop
-                              val target=if(p.side==1) q.price>=p.target else q.price<=p.target
-                              if(stopped || target) close(p,q,if(stopped) "وقف الخسارة" else "جني الأرباح")
-                              else if(auto && q.signal == -p.side) close(p,q,"انعكاس الإشارة")
-                          }
-                          if(riskBlocked()) { auto=false; autoSwitch.isChecked=false }
-                          if(auto && failures.isEmpty()) batch.forEach { q ->
-                              if(q.signal!=0 && !(q.market=="SPOT" && q.signal<0) &&
-                                  !positions.containsKey(q.key) && last[q.key]!=q.candle) {
-                                  open(q,q.signal,false)
-                              }
-                          }
-                          save(); render()
-                          status.text="تحديث: ${batch.size}/6 | " +
-                              (if(failures.isEmpty()) "تم بنجاح" else "بيانات غير متاحة: "+failures.joinToString("، ")) +
-                              (if(riskBlocked()) " | توقف فتح الصفقات عند حد الخسارة" else "")
+                          restStatus="تحليل الشموع: ${batch.size}/6"
+                          autoCycle()
+                          updateLiveViews()
                       }
                   }
               }
@@ -365,7 +572,10 @@ jobs:
                       JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
                   } finally { conn.disconnect() }
                   require(rows.length()>=60)
-                  val closed=(0 until rows.length()-1).map { rows.getJSONArray(it) }
+                  val now=System.currentTimeMillis()
+                  val closed=(0 until rows.length()).map { rows.getJSONArray(it) }
+                      .filter { it.getLong(6)<now }
+                  require(closed.size>=50)
                   val c=closed.map { it.getDouble(4) }
                   val h=closed.map { it.getDouble(2) }
                   val l=closed.map { it.getDouble(3) }
@@ -388,93 +598,143 @@ jobs:
                   val current=rows.getJSONArray(rows.length()-1)
                   val price=current.getDouble(4)
                   require(price.isFinite() && price>0 && atr.isFinite() && atr>=0)
-                  val now=System.currentTimeMillis()
-                  require(now-current.getLong(0) in -60000L..960000L)
-                  return Quote(m,s,price,rsi,atr,sig,closed.last().getLong(0),c,now)
+                  val received=System.currentTimeMillis()
+                  require(received-current.getLong(0) in -60000L..960000L)
+                  return Quote(m,s,price,rsi,atr,sig,closed.last().getLong(0),c,received)
               }
 
-              private fun open(q: Quote, direction: Int, manual: Boolean) {
+              private fun open(k: String,direction: Int,manual: Boolean) {
                   fun reject(s: String) { if(manual) note(s) }
-                  if(!fresh(q) || quotes[q.key]!=q || busy) { reject("حدّث البيانات أولاً"); return }
-                  if(riskBlocked() || positions.size>=3 || positions.containsKey(q.key) ||
-                      last[q.key]==q.candle || cash<=0 || (q.market=="SPOT" && direction<0)) {
+                  if(!mayOpen(k)) { reject("انتظر اتصال البث وتحليل الشموع"); return }
+                  val q=quotes[k] ?: return
+                  val price=ticks[k]?.price ?: return
+                  if(riskBlocked() || positions.size>=3 || positions.containsKey(k) ||
+                      last[k]==q.candle || cash<=0 || (q.market=="SPOT" && direction<0)) {
                       reject("فتح الصفقة غير متاح: حد المخاطر أو صفقة مكررة"); return
                   }
-                  val distance=maxOf(q.atr*1.5,q.price*.003)
-                  val qty=minOf(cash*.01/(distance+2*q.price*feeRate),cash*.10/q.price)
-                  val margin=qty*q.price; val fee=margin*feeRate
-                  val stop=q.price-direction*distance
-                  val target=q.price+direction*2*distance
+                  val distance=maxOf(q.atr*1.5,price*.003)
+                  val qty=minOf(cash*.01/(distance+2*price*feeRate),cash*.10/price)
+                  val margin=qty*price; val fee=margin*feeRate
+                  val stop=price-direction*distance
+                  val target=price+direction*2*distance
                   if(margin<5 || margin+fee>cash || stop<=0 || target<=0 || !qty.isFinite()) {
                       reject("رصيد أو حجم غير مناسب"); return
                   }
                   cash-=margin+fee
-                  positions[q.key]=Position(q.key,direction,q.price,qty,margin,fee,stop,target)
-                  last[q.key]=q.candle
-                  log("فتح ${q.key} • ${side(direction)} • ${money(q.price)}")
+                  positions[k]=Position(k,direction,price,qty,margin,fee,stop,target)
+                  last[k]=q.candle
+                  log("فتح $k • ${side(direction)} • ${money(price)}")
                   if(manual) { save(); render() }
               }
-              private fun net(p: Position, price: Double) =
+              private fun net(p: Position,price: Double) =
                   (price-p.entry)*p.qty*p.side-p.fee-price*p.qty*feeRate
-              private fun close(p: Position,q: Quote,reason: String) {
-                  if(positions[p.key]!=p || !fresh(q)) return
-                  val pnl=net(p,q.price)
+              private fun close(p: Position,t: Tick,reason: String) {
+                  if(!active || positions[p.key]!=p || !live(t)) return
+                  val pnl=net(p,t.price)
                   cash+=p.margin+pnl+p.fee
                   realized+=pnl
                   positions.remove(p.key)
-                  last[p.key]=q.candle
+                  last[p.key]=(t.event/900000L)*900000L-900000L
                   log("إغلاق ${p.key} • ${money(pnl)} USDT • $reason")
               }
               private fun log(s: String) {
                   history.add(java.text.SimpleDateFormat("MM/dd HH:mm",java.util.Locale.US).format(java.util.Date())+" | "+s)
                   while(history.size>200) history.removeAt(0)
               }
-              private fun render() {
-                  val available=positions.values.all { fresh(quotes[it.key]) }
+              private fun updateLiveViews() {
+                  val available=positions.values.all { live(ticks[it.key]) }
                   val equity=if(available) cash+positions.values.sumOf { p ->
-                      p.margin+net(p,quotes[p.key]!!.price)+p.fee
+                      p.margin+net(p,ticks[p.key]!!.price)+p.fee
                   } else null
                   summary.text="المتاح: ${money(cash)} USDT\n" +
                       "قيمة المحفظة: ${equity?.let { money(it) } ?: "غير متاحة"} USDT\n" +
                       "الربح/الخسارة المحققة: ${money(realized)} USDT"
                   summary.setTextColor(if(realized<0) red else Color.WHITE)
-                  marketBox.removeAllViews()
-                  label(marketBox,if(market=="SPOT") "السوق الفوري" else "العقود الآجلة • محاكاة 1x",19,gold,true)
-                  if(quotes.values.none { it.market==market }) label(marketBox,"لا توجد بيانات. اضغط تحديث.",14,muted)
-                  for(q in quotes.values.filter { it.market==market }) {
-                      val c=card(marketBox)
-                      label(c,q.symbol,19,Color.WHITE,true)
-                      label(c,"${money(q.price)} USDT",25,gold,true)
-                      label(c,"الإشارة: ${signal(q)} | RSI: ${money(q.rsi)} | ATR: ${money(q.atr)}",14,
-                          if(q.signal>0) green else if(q.signal<0) red else muted)
-                      c.addView(PriceChart(q.closes),LinearLayout.LayoutParams(-1,dp(115)))
-                      label(c,"شموع 15 دقيقة مغلقة • آخر ${q.closes.size} شمعة",12,muted)
-                      val row=LinearLayout(this)
-                      row.addView(button("شراء تجريبي") { open(q,1,true) },weighted())
-                      if(q.market=="FUTURES") row.addView(button("بيع تجريبي") { open(q,-1,true) },weighted())
-                      c.addView(row)
+                  val spot=symbols.count { live(ticks["SPOT:$it"]) }
+                  val future=symbols.count { live(ticks["FUTURES:$it"]) }
+                  status.text="بث Spot: $spot/3  |  Futures: $future/3\n" +
+                      (if(spot+future==6) "متصل مباشرة" else if(spot+future>0) "اتصال جزئي" else "بانتظار البث / إعادة الاتصال") +
+                      " • $restStatus" + (if(riskBlocked()) " • حد الخسارة" else "")
+                  status.setTextColor(if(spot+future==6) green else gold)
+                  for((k,v) in marketViews) {
+                      val tick=ticks[k]
+                      val q=quotes[k]
+                      val isLive=live(tick)
+                      v.price.text=if(isLive) "${money(tick!!.price)} USDT" else if(q!=null)
+                          "${money(q.price)} USDT (آخر قراءة)" else "بانتظار السعر"
+                      v.price.setTextColor(if(isLive) green else muted)
+                      val ready=indicatorFresh(q,tick)
+                      v.info.text=if(q!=null) "RSI: ${money(q.rsi)} | ATR: ${money(q.atr)}\n" +
+                          (if(ready) "الإشارة: ${signal(q)}" else "بانتظار بيانات محدثة") else "بانتظار تحليل الشموع"
+                      val direction=q?.signal ?: 0
+                      v.info.setTextColor(if(!ready) muted else if(direction>0) green else if(direction<0) red else muted)
+                      val series=graph[k]?.toList() ?: emptyList()
+                      val liveGraph=isLive && series.size>=2
+                      (v.chart as PriceChart).setSeries(if(liveGraph) series else q?.closes ?: emptyList())
+                      v.caption.text=if(liveGraph) "بث مباشر • آخر ${series.size} عينة (عينة/ثانية)"
+                          else if(q!=null) "شموع 15 دقيقة • بانتظار الرسم المباشر" else "لا توجد بيانات للرسم"
+                      val allowed=mayOpen(k) && !positions.containsKey(k) && positions.size<3 && last[k]!=q?.candle
+                      v.buy.isEnabled=allowed
+                      v.sell?.isEnabled=allowed
                   }
-                  positionsBox.removeAllViews()
+                  for((k,v) in pnlViews) {
+                      val p=positions[k] ?: continue
+                      val tick=ticks[k]
+                      if(live(tick)) {
+                          val amount=net(p,tick!!.price)
+                          v.text="صافي نتيجة تقديرية: ${money(amount)} USDT"
+                          v.setTextColor(if(amount>=0) green else red)
+                      } else {
+                          v.text="السعر غير متاح • التقييم مؤجل"
+                          v.setTextColor(muted)
+                      }
+                      closeButtons[k]?.isEnabled=active && live(tick)
+                  }
+              }
+              private fun render() {
+                  marketBox.removeAllViews(); marketViews.clear()
+                  label(marketBox,if(market=="SPOT") "السوق الفوري" else "العقود الآجلة • محاكاة 1x",19,gold,true)
+                  for(symbol in symbols) {
+                      val k="$market:$symbol"
+                      val c=card(marketBox)
+                      label(c,symbol,19,Color.WHITE,true)
+                      val price=label(c,"بانتظار السعر",25,gold,true)
+                      val info=label(c,"بانتظار تحليل الشموع",14,muted)
+                      val chart=PriceChart(emptyList())
+                      c.addView(chart,LinearLayout.LayoutParams(-1,dp(115)))
+                      val caption=label(c,"بانتظار الرسم المباشر",12,muted)
+                      val row=LinearLayout(this)
+                      val buy=button("شراء تجريبي") { open(k,1,true) }
+                      row.addView(buy,weighted())
+                      val sell=if(market=="FUTURES") button("بيع تجريبي") { open(k,-1,true) } else null
+                      if(sell!=null) row.addView(sell,weighted())
+                      c.addView(row)
+                      marketViews[k]=MarketViews(price,info,chart,caption,buy,sell)
+                  }
+                  positionsBox.removeAllViews(); pnlViews.clear(); closeButtons.clear()
                   if(positions.isEmpty()) label(positionsBox,"لا توجد صفقات مفتوحة",14,muted)
                   for(p in positions.values.toList()) {
-                      val c=card(positionsBox); val q=quotes[p.key]
+                      val c=card(positionsBox)
                       label(c,"${p.key} • ${side(p.side)}",16,gold,true)
                       label(c,"الدخول: ${money(p.entry)} | المبلغ: ${money(p.margin)} USDT")
                       label(c,"وقف الخسارة: ${money(p.stop)} | الهدف: ${money(p.target)}")
-                      label(c,if(fresh(q)) "صافي نتيجة تقديرية: ${money(net(p,q!!.price))} USDT" else "السعر غير متاح أو قديم")
-                      c.addView(button("إغلاق تجريبي") {
-                          val current=quotes[p.key]
-                          if(!fresh(current) || busy) note("حدّث الأسعار أولاً")
+                      pnlViews[p.key]=label(c,"بانتظار السعر",15,muted)
+                      val closeButton=button("إغلاق تجريبي") {
+                          val t=ticks[p.key]
+                          if(!live(t)) note("انتظر اتصال البث المباشر")
                           else {
-                              close(p,current!!,"يدوي")
+                              close(p,t!!,"يدوي")
                               if(riskBlocked()) { auto=false; autoSwitch.isChecked=false }
                               save(); render()
                           }
-                      })
+                      }
+                      closeButtons[p.key]=closeButton
+                      c.addView(closeButton)
                   }
                   historyBox.removeAllViews()
                   if(history.isEmpty()) label(historyBox,"لا توجد عمليات مسجلة",14,muted)
                   history.takeLast(30).reversed().forEach { label(historyBox,it,13,muted) }
+                  updateLiveViews()
               }
               private fun save() {
                   val root=JSONObject()
@@ -513,14 +773,18 @@ jobs:
                   }
               }
 
-              inner class PriceChart(private val values: List<Double>) : View(this@MainActivity) {
+              inner class PriceChart(private var values: List<Double>) : View(this@MainActivity) {
                   private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+                  fun setSeries(next: List<Double>) {
+                      if(values!=next) { values=next.toList(); invalidate() }
+                  }
                   override fun onDraw(canvas: Canvas) {
                       super.onDraw(canvas)
                       if(values.size<2) return
                       val low=values.minOrNull() ?: return
                       val high=values.maxOrNull() ?: return
-                      val spread=(high-low).coerceAtLeast(0.00000001)
+                      val spread=(high-low).coerceAtLeast(maxOf(high*0.00001,0.00000001))
+                      val bottom=(high+low-spread)/2
                       val pad=dp(8).toFloat()
                       val w=width-2*pad; val h=height-2*pad
                       paint.color=Color.rgb(60,75,92); paint.strokeWidth=1f
@@ -531,7 +795,7 @@ jobs:
                       val path=Path()
                       values.forEachIndexed { i,v ->
                           val x=pad+w*i/(values.size-1)
-                          val y=pad+h*(1-(v-low)/spread).toFloat()
+                          val y=pad+h*(1-(v-bottom)/spread).toFloat()
                           if(i==0) path.moveTo(x,y) else path.lineTo(x,y)
                       }
                       paint.color=green; paint.strokeWidth=dp(2).toFloat(); paint.style=Paint.Style.STROKE
@@ -549,7 +813,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SmartTraderAI-Android-APK-v2
+          name: SmartTraderAI-Android-APK-v3
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -558,8 +822,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add settings.gradle.kts build.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/java/com/smarttraderai/app/MainActivity.kt
+          git add settings.gradle.kts build.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/java/com/smarttraderai/app/MainActivity.kt app/src/main/res/drawable/ic_smart_trader.xml
           if ! git diff --cached --quiet; then
-            git commit -m "Add SmartTraderAI Android v2 paper trading"
+            git commit -m "Add SmartTraderAI Android v3 live market data and logo"
             git push
           fi
