@@ -793,10 +793,9 @@ jobs:
           }
           EOF
 
-      - name: Build debug APK
+            - name: Build debug APK
         run: |
-          set -e
-          gradle --no-daemon assembleDebug
+          gradle --no-daemon assembleDebug --stacktrace --info
 
       - name: Verify APK
         run: |
