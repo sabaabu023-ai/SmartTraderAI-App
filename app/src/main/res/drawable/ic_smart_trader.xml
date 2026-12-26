@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- An original, independent app mark: robot visor and a live-market pulse. -->
+    <path android:fillColor="#0B121E"
+        android:pathData="M22,4 L86,4 Q104,4 104,22 L104,86 Q104,104 86,104 L22,104 Q4,104 4,86 L4,22 Q4,4 22,4 Z"/>
+    <path android:fillColor="#192B40"
+        android:strokeColor="#F5C14D" android:strokeWidth="2"
+        android:pathData="M24,9 L84,9 Q99,9 99,24 L99,84 Q99,99 84,99 L24,99 Q9,99 9,84 L9,24 Q9,9 24,9 Z"/>
+    <path android:fillColor="#F5C14D"
+        android:pathData="M51,19 L57,19 L57,29 L51,29 Z M54,14 A4,4 0,1 1,54,22 A4,4 0,1 1,54,14 Z"/>
+    <path android:fillColor="#DCEAF3"
+        android:pathData="M33,27 L75,27 Q87,27 87,39 L87,60 Q87,72 75,72 L33,72 Q21,72 21,60 L21,39 Q21,27 33,27 Z"/>
+    <path android:fillColor="#F5C14D"
+        android:pathData="M16,42 L24,42 L24,59 L16,59 Q13,59 13,56 L13,45 Q13,42 16,42 Z M84,42 L92,42 Q95,42 95,45 L95,56 Q95,59 92,59 L84,59 Z"/>
+    <path android:fillColor="#0B121E"
+        android:pathData="M35,34 L73,34 Q80,34 80,41 L80,58 Q80,65 73,65 L35,65 Q28,65 28,58 L28,41 Q28,34 35,34 Z"/>
+    <path android:strokeColor="#48DAA3" android:strokeWidth="4" android:strokeLineCap="round"
+        android:pathData="M35,48 Q40,43 45,48 M63,48 Q68,43 73,48"/>
+    <path android:strokeColor="#F5C14D" android:strokeWidth="2" android:strokeLineCap="round"
+        android:pathData="M48,57 L60,57"/>
+    <path android:strokeColor="#48DAA3" android:strokeWidth="3.5" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M19,91 L35,80 L46,86 L63,75 L74,80 L89,67 M79,67 L89,67 L89,77"/>
+</vector>

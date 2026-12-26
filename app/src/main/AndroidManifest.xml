@@ -3,6 +3,7 @@
     <application
         android:allowBackup="false"
         android:label="Smart Trader AI"
+        android:icon="@drawable/ic_smart_trader"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
