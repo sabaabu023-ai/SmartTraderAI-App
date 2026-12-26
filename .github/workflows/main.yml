@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build SmartTraderAI APK
+    name: Build SmartTraderAI APK1
     runs-on: ubuntu-latest
 
     steps:
