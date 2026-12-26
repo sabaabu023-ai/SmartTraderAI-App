@@ -24,39 +24,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # إعداد Android SDK دون setup-android القديم
       - name: Configure Android SDK
-        shell: bash
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
         run: |
-          set -e
-
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
-            find "$ANDROID_HOME" -maxdepth 4 -type f -name sdkmanager || true
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      # إنشاء مشروع Android
       - name: Create Android project
         shell: bash
         run: |
@@ -120,9 +100,25 @@ jobs:
                   versionName = "2.1"
               }
 
+              signingConfigs {
+                  create("release") {
+                      val storeFilePath = System.getenv("RELEASE_KEYSTORE_PATH")
+                      if (!storeFilePath.isNullOrBlank()) {
+                          storeFile = file(storeFilePath)
+                          storePassword = System.getenv("KEYSTORE_PASSWORD")
+                          keyAlias = System.getenv("KEY_ALIAS")
+                          keyPassword = System.getenv("KEY_PASSWORD")
+                      }
+                  }
+              }
+
               buildTypes {
                   release {
                       isMinifyEnabled = false
+                      val releaseConfig = signingConfigs.getByName("release")
+                      if (releaseConfig.storeFile != null) {
+                          signingConfig = releaseConfig
+                      }
                   }
               }
 
@@ -143,6 +139,7 @@ jobs:
 
               <application
                   android:allowBackup="true"
+                  android:supportsRtl="true"
                   android:icon="@drawable/app_logo"
                   android:label="SmartTrader AI"
                   android:theme="@style/AppTheme">
@@ -233,9 +230,7 @@ jobs:
               private lateinit var refreshText: TextView
 
               private var currentTab = "الرئيسية"
-
-              @Volatile
-              private var loading = false
+              @Volatile private var loading = false
 
               data class Analysis(
                   val price: Double,
@@ -248,6 +243,7 @@ jobs:
 
               private val refreshTask = object : Runnable {
                   override fun run() {
+                      if (isFinishing || isDestroyed) return
                       loadMarkets()
                       handler.postDelayed(this, 15000)
                   }
@@ -255,14 +251,11 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-
                   window.statusBarColor = bg
                   window.navigationBarColor = bg
-
                   createLayout()
                   showHome()
                   loadMarkets()
-
                   handler.postDelayed(refreshTask, 15000)
               }
 
@@ -307,16 +300,13 @@ jobs:
                       setPadding(0, 5, 0, 0)
                   }
                   header.addView(refreshText)
-
                   root.addView(header)
 
                   val scroll = ScrollView(this)
-
                   content = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(16, 8, 16, 20)
                   }
-
                   scroll.addView(content)
 
                   root.addView(
@@ -342,7 +332,6 @@ jobs:
                           textSize = 12f
                           setPadding(5, 12, 5, 12)
                           setTextColor(if (tab == currentTab) gold else muted)
-
                           setOnClickListener {
                               currentTab = tab
                               updateScreen()
@@ -398,10 +387,8 @@ jobs:
                       LinearLayout.LayoutParams.MATCH_PARENT,
                       LinearLayout.LayoutParams.WRAP_CONTENT
                   )
-
                   params.setMargins(0, 5, 0, 12)
                   content.addView(view, params)
-
                   return view
               }
 
@@ -416,14 +403,9 @@ jobs:
                       text = value
                       textSize = size
                       setTextColor(color)
-
-                      if (bold) {
-                          typeface = Typeface.DEFAULT_BOLD
-                      }
-
+                      if (bold) typeface = Typeface.DEFAULT_BOLD
                       setPadding(0, 4, 0, 4)
                   }
-
                   parent.addView(view)
               }
 
@@ -442,7 +424,6 @@ jobs:
 
                   symbols.forEach { symbol ->
                       val a = analyses[symbol]
-
                       addText(
                           market,
                           "$symbol     ${prices[symbol] ?: "بانتظار البيانات"}",
@@ -450,7 +431,6 @@ jobs:
                           white,
                           true
                       )
-
                       if (a != null) {
                           addText(
                               market,
@@ -471,11 +451,8 @@ jobs:
                       text = "تحديث الأسعار الآن"
                       setTextColor(Color.BLACK)
                       setBackgroundColor(gold)
-                      setOnClickListener {
-                          loadMarkets()
-                      }
+                      setOnClickListener { loadMarkets() }
                   }
-
                   content.addView(button)
               }
 
@@ -486,7 +463,6 @@ jobs:
                   symbols.forEach { symbol ->
                       val c = card()
                       val a = analyses[symbol]
-
                       addText(c, symbol, 17f, gold, true)
                       addText(c, "السعر: ${prices[symbol] ?: "جار التحميل"}", 15f)
 
@@ -495,13 +471,7 @@ jobs:
                           addText(c, "EMA: ${fmt(a.ema)}")
                           addText(c, "MACD: ${fmt(a.macd)}")
                           addText(c, "ATR: ${fmt(a.atr)}")
-                          addText(
-                              c,
-                              "الإشارة: ${a.signal}",
-                              14f,
-                              signalColor(a.signal),
-                              true
-                          )
+                          addText(c, "الإشارة: ${a.signal}", 14f, signalColor(a.signal), true)
                       } else {
                           addText(c, "بانتظار بيانات السوق", 12f, muted)
                       }
@@ -525,9 +495,7 @@ jobs:
                   if (history.isEmpty()) {
                       addText(h, "لا توجد إشارات مسجلة حتى الآن.", 13f, muted)
                   } else {
-                      history.take(20).forEach {
-                          addText(h, it, 12f)
-                      }
+                      history.take(20).forEach { addText(h, it, 12f) }
                   }
               }
 
@@ -538,39 +506,24 @@ jobs:
                   val intro = card()
                   addText(intro, "المحلل الفني الآلي", 17f, gold, true)
                   addText(intro, "يعتمد على مؤشرات EMA وMACD وRSI وATR.", 13f)
-
                   addText(
                       intro,
                       "هذه قواعد تحليل فني وليست نموذج ذكاء اصطناعي مستقلاً.",
                       12f,
                       muted
                   )
-
-                  addText(
-                      intro,
-                      "الإشارات تجريبية ولا تضمن الربح.",
-                      12f,
-                      muted
-                  )
+                  addText(intro, "الإشارات تجريبية ولا تضمن الربح.", 12f, muted)
 
                   symbols.forEach { symbol ->
                       val a = analyses[symbol] ?: return@forEach
                       val item = card()
-
                       addText(item, symbol, 16f, gold, true)
                       addText(item, "السعر: ${fmt(a.price)}")
                       addText(item, "RSI: ${fmt(a.rsi)}")
                       addText(item, "EMA: ${fmt(a.ema)}")
                       addText(item, "MACD: ${fmt(a.macd)}")
                       addText(item, "ATR: ${fmt(a.atr)}")
-
-                      addText(
-                          item,
-                          "القرار: ${a.signal}",
-                          15f,
-                          signalColor(a.signal),
-                          true
-                      )
+                      addText(item, "القرار: ${a.signal}", 15f, signalColor(a.signal), true)
                   }
               }
 
@@ -587,226 +540,8 @@ jobs:
               }
 
               private fun loadMarkets() {
-                  if (loading) return
-
+                  if (loading || isFinishing || isDestroyed) return
                   loading = true
-
                   runOnUiThread {
-                      refreshText.text = "يتم تحديث بيانات السوق..."
-                  }
-
-                  executor.execute {
-                      val newPrices = mutableMapOf<String, String>()
-                      val newAnalyses = mutableMapOf<String, Analysis>()
-                      var successful = 0
-
-                      for (symbol in symbols) {
-                          try {
-                              val candles = getKlines(symbol)
-
-                              if (candles.length() < 30) {
-                                  continue
-                              }
-
-                              val closes = mutableListOf<Double>()
-                              val highs = mutableListOf<Double>()
-                              val lows = mutableListOf<Double>()
-
-                              for (i in 0 until candles.length()) {
-                                  val candle = candles.getJSONArray(i)
-
-                                  closes.add(candle.getString(4).toDouble())
-                                  highs.add(candle.getString(2).toDouble())
-                                  lows.add(candle.getString(3).toDouble())
-                              }
-
-                              val price = closes.last()
-                              val emaValue = ema(closes, 20)
-                              val rsiValue = rsi(closes, 14)
-                              val macdValue = ema(closes, 12) - ema(closes, 26)
-                              val atrValue = atr(highs, lows, closes, 14)
-
-                              val signal = when {
-                                  rsiValue < 30.0 && price > emaValue -> "شراء"
-                                  rsiValue > 70.0 && price < emaValue -> "بيع"
-                                  macdValue > 0.0 && rsiValue in 45.0..65.0 -> "شراء"
-                                  macdValue < 0.0 && rsiValue in 35.0..55.0 -> "بيع"
-                                  else -> "انتظار"
-                              }
-
-                              newPrices[symbol] = fmt(price)
-
-                              newAnalyses[symbol] = Analysis(
-                                  price,
-                                  rsiValue,
-                                  emaValue,
-                                  macdValue,
-                                  atrValue,
-                                  signal
-                              )
-
-                              successful++
-
-                              if (signal != "انتظار") {
-                                  val line = "$symbol - $signal - ${fmt(price)}"
-
-                                  synchronized(history) {
-                                      if (history.firstOrNull() != line) {
-                                          history.add(0, line)
-
-                                          while (history.size > 50) {
-                                              history.removeAt(history.lastIndex)
-                                          }
-                                      }
-                                  }
-                              }
-
-                          } catch (_: Exception) {
-                              // تجاهل السوق الذي يفشل تحميل بياناته
-                          }
-                      }
-
-                      runOnUiThread {
-                          prices.putAll(newPrices)
-                          analyses.putAll(newAnalyses)
-
-                          val time = java.text.SimpleDateFormat(
-                              "HH:mm:ss",
-                              Locale.getDefault()
-                          ).format(java.util.Date())
-
-                          refreshText.text = if (successful > 0) {
-                              "آخر تحديث: $time  •  $successful/${symbols.size} أسواق"
-                          } else {
-                              "تعذر جلب الأسعار. تحقق من اتصال الإنترنت."
-                          }
-
-                          loading = false
-                          updateScreen()
-                      }
-                  }
-              }
-
-              private fun getKlines(symbol: String): JSONArray {
-                  val url = URL(
-                      "https://api.binance.com/api/v3/klines" +
-                          "?symbol=$symbol&interval=1m&limit=100"
-                  )
-
-                  val connection = (url.openConnection() as HttpURLConnection).apply {
-                      requestMethod = "GET"
-                      connectTimeout = 10000
-                      readTimeout = 10000
-                  }
-
-                  try {
-                      val code = connection.responseCode
-
-                      if (code !in 200..299) {
-                          throw IllegalStateException("HTTP $code")
-                      }
-
-                      val body = connection.inputStream.bufferedReader().use {
-                          it.readText()
-                      }
-
-                      return JSONArray(body)
-
-                  } finally {
-                      connection.disconnect()
-                  }
-              }
-
-              private fun ema(values: List<Double>, period: Int): Double {
-                  if (values.isEmpty()) return 0.0
-
-                  val multiplier = 2.0 / (period + 1.0)
-                  var result = values.take(period).average()
-
-                  for (i in period until values.size) {
-                      result = (values[i] - result) * multiplier + result
-                  }
-
-                  return result
-              }
-
-              private fun rsi(values: List<Double>, period: Int): Double {
-                  if (values.size <= period) return 50.0
-
-                  var gains = 0.0
-                  var losses = 0.0
-
-                  for (i in 1..period) {
-                      val change = values[i] - values[i - 1]
-
-                      if (change >= 0) {
-                          gains += change
-                      } else {
-                          losses -= change
-                      }
-                  }
-
-                  var averageGain = gains / period
-                  var averageLoss = losses / period
-
-                  for (i in (period + 1) until values.size) {
-                      val change = values[i] - values[i - 1]
-                      val gain = if (change > 0) change else 0.0
-                      val loss = if (change < 0) -change else 0.0
-
-                      averageGain =
-                          (averageGain * (period - 1) + gain) / period
-
-                      averageLoss =
-                          (averageLoss * (period - 1) + loss) / period
-                  }
-
-                  if (averageLoss == 0.0) return 100.0
-
-                  val rs = averageGain / averageLoss
-
-                  return 100.0 - (100.0 / (1.0 + rs))
-              }
-
-              private fun atr(
-                  highs: List<Double>,
-                  lows: List<Double>,
-                  closes: List<Double>,
-                  period: Int
-              ): Double {
-                  if (closes.size < 2) return 0.0
-
-                  val ranges = mutableListOf<Double>()
-
-                  for (i in 1 until closes.size) {
-                      val highLow = highs[i] - lows[i]
-                      val highClose = abs(highs[i] - closes[i - 1])
-                      val lowClose = abs(lows[i] - closes[i - 1])
-
-                      ranges.add(
-                          maxOf(highLow, highClose, lowClose)
-                      )
-                  }
-
-                  return ranges.takeLast(period).average()
-              }
-          }
-          EOF
-
-            - name: Build debug APK
-        run: |
-          gradle --no-daemon assembleDebug --stacktrace --info
-
-      - name: Verify APK
-        run: |
-          set -e
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: SmartTraderAI-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+                      if (!isFinishing && !isDestroyed) {
+                          refreshText.text = "يتم تحديث بيا
