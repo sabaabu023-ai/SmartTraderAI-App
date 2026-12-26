@@ -1,773 +1,206 @@
-name: SmartTraderAI Android APK
-
+name: Build SmartTraderAI Android APK V3.1
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - master
-
 permissions:
-  contents: read
-
+  contents: write
 jobs:
   build:
-    name: Build SmartTraderAI APK1
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
+      - name: Download repository
+        uses: actions/checkout@v4
+      - name: Install Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - name: Configure Android SDK
         shell: bash
         run: |
-          set -e
-
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
-            -type f -name sdkmanager 2>/dev/null | head -n 1)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager was not found."
-            exit 1
-          fi
-
-          echo "Using: $SDKMANAGER"
-
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses || true
-
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: '8.9'
-
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
       - name: Create Android project
         shell: bash
         run: |
-          set -e
-
-          mkdir -p app/src/main/java/com/smarttrader/ai
-          mkdir -p app/src/main/res/values
-
+          set -euo pipefail
+          mkdir -p app/src/main/java/com/smarttraderai/app app/src/main/res/drawable
           cat > settings.gradle.kts <<'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
           rootProject.name = "SmartTraderAI"
           include(":app")
           EOF
-
           cat > build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application") version "8.7.3" apply false
               id("org.jetbrains.kotlin.android") version "2.0.21" apply false
           }
           EOF
-
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
-          org.gradle.parallel=false
-          org.gradle.caching=true
-          android.useAndroidX=true
-          kotlin.code.style=official
-          EOF
-
           cat > app/build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
-
           android {
-              namespace = "com.smarttrader.ai"
+              namespace = "com.smarttraderai.app"
               compileSdk = 35
-
               defaultConfig {
-                  applicationId = "com.smarttrader.ai"
+                  applicationId = "com.smarttraderai.app"
                   minSdk = 23
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 31
+                  versionName = "3.1"
               }
-
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
               }
-
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
+              kotlinOptions { jvmTarget = "17" }
           }
+          dependencies { implementation("com.squareup.okhttp3:okhttp:4.12.0") }
           EOF
-
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <uses-permission android:name="android.permission.INTERNET" />
-
-              <application
-                  android:allowBackup="false"
-                  android:label="SmartTrader AI"
-                  android:theme="@android:style/Theme.Material.NoActionBar"
-                  android:usesCleartextTraffic="false">
-
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
-
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:allowBackup="false" android:label="Smart Trader AI" android:icon="@drawable/ic_logo" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
           EOF
-
-          cat > app/src/main/java/com/smarttrader/ai/MainActivity.kt <<'EOF'
-          package com.smarttrader.ai
+          cat > app/src/main/res/drawable/ic_logo.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B1523" android:pathData="M0,0h108v108h-108z"/>
+              <path android:strokeColor="#DDB96C" android:strokeWidth="2" android:fillColor="#00000000" android:pathData="M54,12 L90,33 L90,75 L54,96 L18,75 L18,33 Z"/>
+              <path android:strokeColor="#DDB96C" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M31,67 L44,54 L54,64 L76,40"/>
+              <path android:strokeColor="#3DD6B0" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M62,40 L76,40 L76,54"/>
+          </vector>
+          EOF
+          cat > app/src/main/java/com/smarttraderai/app/MainActivity.kt <<'EOF'
+          package com.smarttraderai.app
 
           import android.app.Activity
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
-          import android.graphics.Color
-          import android.graphics.Typeface
-          import android.view.Gravity
-          import android.view.View
+          import android.graphics.*
+          import android.view.*
           import android.widget.*
+          import android.graphics.drawable.GradientDrawable
+          import okhttp3.*
           import org.json.JSONArray
-          import java.net.HttpURLConnection
-          import java.net.URL
-          import java.util.Locale
+          import org.json.JSONObject
           import java.util.concurrent.Executors
+          import java.util.concurrent.TimeUnit
+          import java.util.Locale
           import kotlin.math.abs
 
-          class MainActivity : Activity() {
-
-              private val bg = Color.rgb(10, 13, 20)
-              private val panel = Color.rgb(21, 26, 36)
-              private val gold = Color.rgb(232, 184, 74)
-              private val white = Color.WHITE
-              private val muted = Color.rgb(155, 164, 180)
-              private val green = Color.rgb(39, 190, 125)
-              private val red = Color.rgb(240, 83, 91)
-
-              private val handler = Handler(Looper.getMainLooper())
-              private val executor = Executors.newSingleThreadExecutor()
-
-              private lateinit var root: LinearLayout
-              private lateinit var content: LinearLayout
-              private lateinit var statusText: TextView
-
-              private var currentPage = "home"
-              private var loading = false
-              private var lastUpdate = "بانتظار البيانات..."
-
-              private val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT")
-              private val latest = mutableMapOf<String, Analysis>()
-
-              data class Candle(
-                  val high: Double,
-                  val low: Double,
-                  val close: Double
-              )
-
-              data class Analysis(
-                  val symbol: String,
-                  val price: Double,
-                  val rsi: Double,
-                  val ema: Double,
-                  val macd: Double,
-                  val atr: Double,
-                  val signal: String
-              )
-
-              private val refreshTask = object : Runnable {
-                  override fun run() {
-                      loadMarkets()
-                      handler.postDelayed(this, 15000)
-                  }
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  createLayout()
-                  loadMarkets()
-                  handler.postDelayed(refreshTask, 15000)
-              }
-
-              override fun onDestroy() {
-                  handler.removeCallbacks(refreshTask)
-                  executor.shutdownNow()
-                  super.onDestroy()
-              }
-
-              private fun createLayout() {
-                  root = LinearLayout(this)
-                  root.orientation = LinearLayout.VERTICAL
-                  root.setBackgroundColor(bg)
-
-                  val header = LinearLayout(this)
-                  header.orientation = LinearLayout.VERTICAL
-                  header.setPadding(20, 24, 20, 16)
-                  header.setBackgroundColor(panel)
-
-                  val brand = text(
-                      "SMARTTRADER AI",
-                      23f,
-                      gold,
-                      true
-                  )
-                  header.addView(brand)
-
-                  val subtitle = text(
-                      "منصة التحليل الذكي للأسواق",
-                      13f,
-                      muted
-                  )
-                  header.addView(subtitle)
-
-                  statusText = text(
-                      "● جاري الاتصال...",
-                      12f,
-                      gold
-                  )
-                  statusText.setPadding(0, 12, 0, 0)
-                  header.addView(statusText)
-
-                  root.addView(header)
-
-                  val scroll = ScrollView(this)
-                  content = LinearLayout(this)
-                  content.orientation = LinearLayout.VERTICAL
-                  content.setPadding(16, 18, 16, 24)
-
-                  scroll.addView(content)
-
-                  root.addView(
-                      scroll,
-                      LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT,
-                          0,
-                          1f
-                      )
-                  )
-
-                  val nav = LinearLayout(this)
-                  nav.orientation = LinearLayout.HORIZONTAL
-                  nav.setBackgroundColor(panel)
-
-                  addNavButton(nav, "الرئيسية", "home")
-                  addNavButton(nav, "الأسواق", "markets")
-                  addNavButton(nav, "الصفقات", "trades")
-                  addNavButton(nav, "تحليل AI", "analysis")
-
-                  root.addView(nav)
-                  setContentView(root)
-
-                  renderPage()
-              }
-
-              private fun addNavButton(
-                  parent: LinearLayout,
-                  label: String,
-                  page: String
-              ) {
-                  val button = Button(this)
-                  button.text = label
-                  button.textSize = 11f
-                  button.setTextColor(gold)
-                  button.setBackgroundColor(panel)
-
-                  button.setOnClickListener {
-                      currentPage = page
-                      renderPage()
-                  }
-
-                  parent.addView(
-                      button,
-                      LinearLayout.LayoutParams(0, 58, 1f)
-                  )
-              }
-
-              private fun text(
-                  value: String,
-                  size: Float,
-                  color: Int,
-                  bold: Boolean = false
-              ): TextView {
-                  val view = TextView(this)
-                  view.text = value
-                  view.textSize = size
-                  view.setTextColor(color)
-                  view.gravity = Gravity.CENTER_VERTICAL
-
-                  if (bold) {
-                      view.setTypeface(null, Typeface.BOLD)
-                  }
-
-                  return view
-              }
-
-              private fun addTitle(value: String) {
-                  val view = text(value, 19f, gold, true)
-                  view.setPadding(0, 8, 0, 14)
-                  content.addView(view)
-              }
-
-              private fun addLine(
-                  value: String,
-                  color: Int = white,
-                  size: Float = 14f
-              ) {
-                  val view = text(value, size, color)
-                  view.setPadding(0, 7, 0, 7)
-                  content.addView(view)
-              }
-
-              private fun addCard(title: String, body: String) {
-                  val card = LinearLayout(this)
-                  card.orientation = LinearLayout.VERTICAL
-                  card.setPadding(16, 14, 16, 14)
-                  card.setBackgroundColor(panel)
-
-                  val heading = text(title, 15f, gold, true)
-                  card.addView(heading)
-
-                  val description = text(body, 14f, white)
-                  description.setPadding(0, 9, 0, 0)
-                  card.addView(description)
-
-                  val params = LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.MATCH_PARENT,
-                      LinearLayout.LayoutParams.WRAP_CONTENT
-                  )
-                  params.bottomMargin = 12
-
-                  content.addView(card, params)
-              }
-
-              private fun renderPage() {
-                  content.removeAllViews()
-
-                  when (currentPage) {
-                      "home" -> showHome()
-                      "markets" -> showMarkets()
-                      "trades" -> showTrades()
-                      "analysis" -> showAnalysis()
-                  }
-              }
-
-              private fun showHome() {
-                  addTitle("لوحة التحكم")
-
-                  addCard(
-                      "حالة النظام",
-                      "التشغيل: تحليل تلقائي\\n" +
-                      "نوع السوق: Spot + Futures\\n" +
-                      "الرافعة الافتراضية: 1x\\n" +
-                      "التداول الحقيقي: معطل"
-                  )
-
-                  addCard(
-                      "آخر تحديث",
-                      lastUpdate
-                  )
-
-                  addTitle("الأسواق الرئيسية")
-
-                  if (latest.isEmpty()) {
-                      addLine("جاري تحميل أسعار السوق...", muted)
-                  } else {
-                      symbols.forEach { symbol ->
-                          val item = latest[symbol]
-                          if (item != null) {
-                              addMarketCard(item)
-                          }
-                      }
-                  }
-
-                  addCard(
-                      "تنبيه المخاطر",
-                      "هذا التطبيق تجريبي. الإشارات ليست توصيات " +
-                      "استثمارية ولا يوجد ضمان لتحقيق الأرباح."
-                  )
-              }
-
-              private fun showMarkets() {
-                  addTitle("الأسواق")
-
-                  addLine(
-                      "بيانات الأسعار من Binance Spot",
-                      muted
-                  )
-
-                  if (latest.isEmpty()) {
-                      addLine("جاري تحميل البيانات...", muted)
-                  }
-
-                  symbols.forEach { symbol ->
-                      val item = latest[symbol]
-                      if (item != null) {
-                          addMarketCard(item)
-                      }
-                  }
-
-                  addLine(
-                      "يتم تحديث البيانات تلقائياً كل 15 ثانية.",
-                      muted,
-                      12f
-                  )
-              }
-
-              private fun showTrades() {
-                  addTitle("محاكاة الصفقات")
-
-                  addCard(
-                      "وضع التداول",
-                      "Paper Trading فقط\\n" +
-                      "Spot: محاكاة\\n" +
-                      "Futures: محاكاة برافعة 1x\\n" +
-                      "لا توجد أوامر حقيقية."
-                  )
-
-                  addTitle("الإشارات الحالية")
-
-                  if (latest.isEmpty()) {
-                      addLine("لا توجد بيانات بعد.", muted)
-                  }
-
-                  symbols.forEach { symbol ->
-                      val item = latest[symbol]
-                      if (item != null) {
-                          addCard(
-                              symbol,
-                              "الإشارة: ${item.signal}\\n" +
-                              "السعر: ${fmt(item.price)}"
-                          )
-                      }
-                  }
-              }
-
-              private fun showAnalysis() {
-                  addTitle("التحليل الفني")
-
-                  addCard(
-                      "المؤشرات المستخدمة",
-                      "RSI - مؤشر القوة النسبية\\n" +
-                      "EMA - المتوسط المتحرك الأسي\\n" +
-                      "MACD - تقارب وتباعد المتوسطات\\n" +
-                      "ATR - متوسط المدى الحقيقي"
-                  )
-
-                  symbols.forEach { symbol ->
-                      val item = latest[symbol]
-                      if (item != null) {
-                          addCard(
-                              symbol,
-                              "السعر: ${fmt(item.price)}\\n" +
-                              "RSI: ${fmt(item.rsi)}\\n" +
-                              "EMA: ${fmt(item.ema)}\\n" +
-                              "MACD: ${fmt(item.macd)}\\n" +
-                              "ATR: ${fmt(item.atr)}\\n" +
-                              "النتيجة: ${item.signal}"
-                          )
-                      }
-                  }
-
-                  addLine(
-                      "التحليل آلي بقواعد فنية بسيطة، وليس نموذج ذكاء اصطناعي مستقلاً.",
-                      muted,
-                      12f
-                  )
-              }
-
-              private fun addMarketCard(item: Analysis) {
-                  val color = when (item.signal) {
-                      "BUY" -> green
-                      "SELL" -> red
-                      else -> gold
-                  }
-
-                  addCard(
-                      item.symbol,
-                      "السعر: ${fmt(item.price)}\\n" +
-                      "RSI: ${fmt(item.rsi)}\\n" +
-                      "EMA: ${fmt(item.ema)}\\n" +
-                      "الإشارة: ${item.signal}"
-                  )
-
-                  val signal = text(
-                      "● ${item.signal}",
-                      13f,
-                      color,
-                      true
-                  )
-                  content.addView(signal)
-              }
-
-              private fun loadMarkets() {
-                  if (loading) return
-                  loading = true
-
-                  runOnUiThread {
-                      statusText.text = "● جاري تحديث الأسواق..."
-                  }
-
-                  executor.execute {
-                      try {
-                          val results = mutableListOf<Analysis>()
-
-                          for (symbol in symbols) {
-                              val candles = getKlines(symbol)
-
-                              if (candles.size < 30) {
-                                  continue
-                              }
-
-                              val closes = candles.map { it.close }
-                              val price = closes.last()
-                              val emaValue = ema(closes, 20)
-                              val rsiValue = rsi(closes, 14)
-                              val macdValue =
-                                  ema(closes, 12) - ema(closes, 26)
-                              val atrValue = atr(candles, 14)
-
-                              val signal = when {
-                                  rsiValue < 30 && price > emaValue ->
-                                      "BUY"
-
-                                  rsiValue > 70 && price < emaValue ->
-                                      "SELL"
-
-                                  else -> "HOLD"
-                              }
-
-                              results.add(
-                                  Analysis(
-                                      symbol,
-                                      price,
-                                      rsiValue,
-                                      emaValue,
-                                      macdValue,
-                                      atrValue,
-                                      signal
-                                  )
-                              )
-                          }
-
-                          runOnUiThread {
-                              results.forEach {
-                                  latest[it.symbol] = it
-                              }
-
-                              lastUpdate = "تم التحديث بنجاح"
-                              statusText.text = "● متصل - تم تحديث البيانات"
-                              loading = false
-                              renderPage()
-                          }
-
-                      } catch (e: Exception) {
-                          runOnUiThread {
-                              statusText.text = "● تعذر تحديث البيانات"
-                              lastUpdate = "تعذر الاتصال: ${e.message ?: "خطأ غير معروف"}"
-                              loading = false
-                              renderPage()
-                          }
-                      }
-                  }
-              }
-
-              private fun getKlines(symbol: String): List<Candle> {
-                  val url = URL(
-                      "https://api.binance.com/api/v3/klines" +
-                      "?symbol=$symbol&interval=1m&limit=100"
-                  )
-
-                  val connection =
-                      url.openConnection() as HttpURLConnection
-
-                  try {
-                      connection.requestMethod = "GET"
-                      connection.connectTimeout = 10000
-                      connection.readTimeout = 10000
-                      connection.setRequestProperty(
-                          "User-Agent",
-                          "SmartTraderAI-Android"
-                      )
-
-                      val responseCode = connection.responseCode
-
-                      if (responseCode != 200) {
-                          throw Exception("HTTP $responseCode")
-                      }
-
-                      val response = connection.inputStream
-                          .bufferedReader()
-                          .use { it.readText() }
-
-                      val array = JSONArray(response)
-                      val candles = mutableListOf<Candle>()
-
-                      for (i in 0 until array.length()) {
-                          val row = array.getJSONArray(i)
-
-                          candles.add(
-                              Candle(
-                                  high = row.getString(2).toDouble(),
-                                  low = row.getString(3).toDouble(),
-                                  close = row.getString(4).toDouble()
-                              )
-                          )
-                      }
-
-                      return candles
-                  } finally {
-                      connection.disconnect()
-                  }
-              }
-
-              private fun ema(
-                  values: List<Double>,
-                  period: Int
-              ): Double {
-                  if (values.isEmpty()) return 0.0
-
-                  val multiplier = 2.0 / (period + 1.0)
-                  var result = values.first()
-
-                  for (value in values.drop(1)) {
-                      result =
-                          (value * multiplier) +
-                          (result * (1.0 - multiplier))
-                  }
-
-                  return result
-              }
-
-              private fun rsi(
-                  values: List<Double>,
-                  period: Int
-              ): Double {
-                  if (values.size <= period) return 50.0
-
-                  var gains = 0.0
-                  var losses = 0.0
-
-                  for (i in 1..period) {
-                      val difference = values[i] - values[i - 1]
-
-                      if (difference > 0) {
-                          gains += difference
-                      } else {
-                          losses += abs(difference)
-                      }
-                  }
-
-                  var averageGain = gains / period
-                  var averageLoss = losses / period
-
-                  for (i in (period + 1) until values.size) {
-                      val difference = values[i] - values[i - 1]
-                      val gain = if (difference > 0) difference else 0.0
-                      val loss = if (difference < 0) abs(difference) else 0.0
-
-                      averageGain =
-                          ((averageGain * (period - 1)) + gain) / period
-
-                      averageLoss =
-                          ((averageLoss * (period - 1)) + loss) / period
-                  }
-
-                  if (averageLoss == 0.0) return 100.0
-
-                  val rs = averageGain / averageLoss
-                  return 100.0 - (100.0 / (1.0 + rs))
-              }
-
-              private fun atr(
-                  candles: List<Candle>,
-                  period: Int
-              ): Double {
-                  if (candles.size < 2) return 0.0
-
-                  val ranges = mutableListOf<Double>()
-
-                  for (i in 1 until candles.size) {
-                      val current = candles[i]
-                      val previousClose = candles[i - 1].close
-
-                      val range = maxOf(
-                          current.high - current.low,
-                          abs(current.high - previousClose),
-                          abs(current.low - previousClose)
-                      )
-
-                      ranges.add(range)
-                  }
-
-                  return ranges.takeLast(period).average()
-              }
-
-              private fun fmt(value: Double): String {
-                  return String.format(Locale.US, "%.4f", value)
-              }
+          data class Quote(val price:Double,val change:Double,val time:Long)
+          data class Trade(val market:String,val symbol:String,val side:String,val entry:Double,val qty:Double,val stop:Double,val target:Double)
+
+          class MainActivity:Activity(){
+              private val bg=0xff0b111b.toInt()
+              private val panel=0xff142235.toInt()
+              private val gold=0xffe5bd72.toInt()
+              private val green=0xff45d6b0.toInt()
+              private val red=0xffed6c7c.toInt()
+              private val muted=0xffa4b5c9.toInt()
+              private val main=Handler(Looper.getMainLooper())
+              private val io=Executors.newSingleThreadExecutor()
+              private val client=OkHttpClient.Builder().pingInterval(20,TimeUnit.SECONDS).build()
+              private val sockets=mutableListOf<WebSocket>()
+              private val quotes=mutableMapOf<String,Quote>()
+              private val series=mutableMapOf<String,MutableList<Double>>()
+              private val indicators=mutableMapOf<String,Pair<Double,Double>>()
+              private val trades=mutableListOf<Trade>()
+              private val history=mutableListOf<String>()
+              private val names=listOf("BTCUSDT","ETHUSDT","SOLUSDT")
+              private lateinit var root:LinearLayout
+              private lateinit var content:LinearLayout
+              private lateinit var chart:ChartView
+              private lateinit var priceText:TextView
+              private lateinit var wallet:TextView
+              private lateinit var state:TextView
+              private var market="SPOT"
+              private var symbol="BTCUSDT"
+              private var tab=0
+              private var cash=1000.0
+              private var realized=0.0
+              private var auto=false
+              private var running=false
+              private var generation=0
+              private val prefs by lazy{getSharedPreferences("paper_v31",MODE_PRIVATE)}
+              private fun key(m:String,s:String)="$m:$s"
+              private fun f(v:Double)=String.format(Locale.US,"%,.2f",v)
+              private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
+              override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);loadState();buildShell();navigate(0);loadHistory()}
+              override fun onStart(){super.onStart();running=true;connect()}
+              override fun onStop(){running=false;generation++;sockets.forEach{it.cancel()};sockets.clear();super.onStop()}
+              override fun onDestroy(){client.dispatcher.cancelAll();io.shutdownNow();main.removeCallbacksAndMessages(null);super.onDestroy()}
+              private fun saveState(){val a=JSONArray();trades.forEach{a.put(JSONObject().put("m",it.market).put("s",it.symbol).put("d",it.side).put("e",it.entry).put("q",it.qty).put("sl",it.stop).put("tp",it.target))};val h=JSONArray();history.forEach{h.put(it)};prefs.edit().putFloat("cash",cash.toFloat()).putFloat("real",realized.toFloat()).putString("trades",a.toString()).putString("history",h.toString()).apply()}
+              private fun loadState(){cash=prefs.getFloat("cash",1000f).toDouble();realized=prefs.getFloat("real",0f).toDouble();try{val a=JSONArray(prefs.getString("trades","[]"));for(i in 0 until a.length()){val o=a.getJSONObject(i);trades.add(Trade(o.getString("m"),o.getString("s"),o.getString("d"),o.getDouble("e"),o.getDouble("q"),o.getDouble("sl"),o.getDouble("tp")))}}catch(_:Exception){};try{val h=JSONArray(prefs.getString("history","[]"));for(i in 0 until h.length())history.add(h.getString(i))}catch(_:Exception){}}
+              private fun shape(c:Int,r:Int=16)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
+              private fun text(s:String,z:Int,c:Int=Color.WHITE,b:Boolean=false)=TextView(this).apply{text=s;textSize=z.toFloat();setTextColor(c);if(b)setTypeface(null,Typeface.BOLD)}
+              private fun box()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(15),dp(14),dp(15),dp(14));background=shape(panel)}
+              private fun add(p:LinearLayout,v:View,t:Int=8){p.addView(v,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(t)})}
+              private fun button(s:String,c:Int=panel,a:()->Unit)=TextView(this).apply{text=s;textSize=15f;gravity=Gravity.CENTER;setTextColor(Color.WHITE);setPadding(dp(10),dp(14),dp(10),dp(14));background=shape(c,10);setOnClickListener{a()}}
+              private fun row()=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+              private fun rb(r:LinearLayout,s:String,c:Int,a:()->Unit){r.addView(button(s,c,a),LinearLayout.LayoutParams(0,-2,1f).apply{setMargins(dp(3),0,dp(3),0)})}
+              private fun label(p:LinearLayout,s:String,z:Int=14,c:Int=muted){add(p,text(s,z,c),5)}
+              private fun msg(s:String){Toast.makeText(this,s,Toast.LENGTH_SHORT).show()}
+              private fun buildShell(){root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(bg);setPadding(dp(14),dp(20),dp(14),dp(10))};setContentView(root);val h=row();h.addView(ImageView(this).apply{setImageResource(R.drawable.ic_logo)},LinearLayout.LayoutParams(dp(44),dp(44)));val b=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};b.addView(text("SMART TRADER AI",20,gold,true));b.addView(text("المتداول الذكي • محاكاة فقط",11,muted));h.addView(b,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(8)});state=text("● اتصال",12,muted);h.addView(state);add(root,h,0);val scroll=ScrollView(this);content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(10),0,dp(10))};scroll.addView(content);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));val nav=row();listOf("الرئيسية","الأسواق","التداول","الصفقات","الإعدادات").forEachIndexed{i,s->nav.addView(text(s,12,muted,true).apply{gravity=Gravity.CENTER;setPadding(0,dp(14),0,dp(8));setOnClickListener{navigate(i)}},LinearLayout.LayoutParams(0,-2,1f))};add(root,nav,0)}
+              private fun navigate(n:Int){tab=n;content.removeAllViews();when(n){0->home();1->markets();2->trading();3->positions();4->settings()}}
+              private fun pnl(t:Trade,p:Double)=(if(t.side=="BUY")p-t.entry else t.entry-p)*t.qty
+              private fun equity()=cash+trades.sumOf{t->quotes[key(t.market,t.symbol)]?.let{pnl(t,it.price)}?:0.0}
+              private fun available()=(cash-trades.sumOf{it.entry*it.qty}).coerceAtLeast(0.0)
+              private fun home(){val w=box();wallet=text("",24,gold,true);add(w,wallet);add(content,w);val c=box();label(c,"السعر المباشر • BTC / USDT");priceText=text("—",29,Color.WHITE,true);add(c,priceText);chart=ChartView();add(c,chart);val b=row();rb(b,"الأسواق",panel){navigate(1)};rb(b,"التداول",0xff16876d.toInt()){navigate(2)};add(c,b);add(content,c);val a=box();label(a,"التداول الآلي التجريبي",17,gold);add(a,button(if(auto)"إيقاف الآلي" else "تشغيل الآلي"){auto=!auto;navigate(0)});label(a,"أثناء فتح التطبيق فقط • لا أوامر حقيقية",12);add(content,a);updateLive()}
+              private fun markets(){val r=row();rb(r,"Spot",if(market=="SPOT")gold else panel){market="SPOT";navigate(1)};rb(r,"Futures 1x",if(market=="FUTURES")gold else panel){market="FUTURES";navigate(1)};add(content,r);names.forEach{s->val q=quotes[key(market,s)];val c=box();label(c,s,18,gold);label(c,q?.let{f(it.price)+" USDT  |  "+f(it.change)+"%"}?:"بانتظار السعر",18,if((q?.change?:0.0)>=0)green else red);add(c,button("فتح الرسم"){symbol=s;navigate(2)});add(content,c)};add(content,button("تحديث التحليل"){loadHistory();msg("جارٍ تحديث البيانات")})}
+              private fun trading(){val r=row();rb(r,"Spot",panel){market="SPOT";navigate(2)};rb(r,"Futures 1x",panel){market="FUTURES";navigate(2)};add(content,r);val c=box();label(c,"$market • $symbol",20,gold);val q=quotes[key(market,symbol)];priceText=text(q?.let{f(it.price)+" USDT"}?:"بانتظار البث",25,Color.WHITE);add(c,priceText);chart=ChartView();add(c,chart);val ind=indicators[key(market,symbol)];label(c,ind?.let{"RSI ${f(it.first)} | ATR ${f(it.second)}"}?:"جارٍ حساب المؤشرات");val b=row();rb(b,"شراء تجريبي",0xff16876d.toInt()){openTrade("BUY")};if(market=="FUTURES")rb(b,"بيع تجريبي",0xffa63b4c.toInt()){openTrade("SELL")};add(c,b);add(content,c);names.forEach{s->add(content,button(s,if(s==symbol)0xff314762.toInt() else panel){symbol=s;navigate(2)})}}
+              private fun positions(){val w=box();label(w,"قيمة المحفظة: ${f(equity())} USDT",22,gold);label(w,"المحقق: ${f(realized)} USDT");add(content,w);if(trades.isEmpty())label(content,"لا توجد صفقات مفتوحة");trades.toList().forEach{t->val c=box();label(c,"${t.market} • ${t.symbol} • ${t.side}",17,gold);val p=quotes[key(t.market,t.symbol)]?.price?:t.entry;label(c,"الدخول ${f(t.entry)} | الحالي ${f(p)}");label(c,"النتيجة ${f(pnl(t,p))} USDT",17,if(pnl(t,p)>=0)green else red);label(c,"وقف ${f(t.stop)} | هدف ${f(t.target)}");add(c,button("إغلاق تجريبي",0xffa63b4c.toInt()){if(fresh(t.market,t.symbol)){closeTrade(t,p,"يدوي");navigate(3)}else msg("السعر غير محدث")});add(content,c)};val h=box();label(h,"سجل الصفقات",20,gold);history.takeLast(30).reversed().forEach{label(h,it,12)};add(content,h)}
+              private fun settings(){val c=box();label(c,"الإعدادات وإدارة المخاطر",22,gold);listOf("الرصيد الابتدائي: 1000 USDT","الرافعة الافتراضية: 1x","الحد الأقصى لكل صفقة: 20% من المتاح","مخاطرة مستهدفة: 1%","وقف الخسارة: 1.5 × ATR","جني الأرباح: 3 × ATR","لا توجد مفاتيح API أو تداول حقيقي").forEach{label(c,it)};add(content,c)}
+              private fun fresh(m:String,s:String)=quotes[key(m,s)]?.let{System.currentTimeMillis()-it.time<15000}==true
+              private fun openTrade(side:String){val q=quotes[key(market,symbol)];val atr=indicators[key(market,symbol)]?.second;if(q==null||atr==null||!fresh(market,symbol)||atr<=0){msg("انتظر بيانات حديثة وتحليلاً صالحاً");return};if(trades.any{it.market==market&&it.symbol==symbol}){msg("توجد صفقة مفتوحة");return};val av=available();val d=atr*1.5;val qty=minOf(av*0.01/d,av*0.20/q.price);if(qty<=0||d>=q.price){msg("لا يمكن فتح الصفقة");return};val dir=if(side=="BUY")1 else -1;trades.add(Trade(market,symbol,side,q.price,qty,q.price-dir*d,q.price+dir*atr*3));history.add("فتح $symbol $side عند ${f(q.price)}");saveState();msg("تم فتح صفقة ورقية")}
+              private fun closeTrade(t:Trade,p:Double,reason:String){val gain=pnl(t,p);cash+=gain;realized+=gain;trades.remove(t);history.add("إغلاق ${t.symbol}: ${f(gain)} USDT • $reason");saveState()}
+              private fun monitor(){trades.toList().forEach{t->val q=quotes[key(t.market,t.symbol)]?:return@forEach;if(!fresh(t.market,t.symbol))return@forEach;val stop=if(t.side=="BUY")q.price<=t.stop else q.price>=t.stop;val target=if(t.side=="BUY")q.price>=t.target else q.price<=t.target;if(stop||target)closeTrade(t,q.price,if(stop)"وقف الخسارة" else "جني الأرباح")}}
+              private fun connect(){generation++;val g=generation;sockets.forEach{it.cancel()};sockets.clear();listOf("SPOT" to "wss://stream.binance.com:9443/stream?streams=","FUTURES" to "wss://fstream.binance.com/stream?streams=").forEach{(m,base)->val url=base+names.joinToString("/"){it.lowercase(Locale.US)+"@ticker"};val listener=object:WebSocketListener(){override fun onOpen(webSocket:WebSocket,response:Response){main.post{if(g==generation)state.text="● بث مباشر"}};override fun onMessage(webSocket:WebSocket,text:String){try{val o=JSONObject(text).getJSONObject("data");val s=o.getString("s");val p=o.getString("c").toDouble();val ch=o.getString("P").toDouble();main.post{if(g==generation&&running&&p.isFinite()&&p>0){val k=key(m,s);quotes[k]=Quote(p,ch,System.currentTimeMillis());val a=series.getOrPut(k){mutableListOf()};a.add(p);if(a.size>160)a.removeAt(0);monitor();if(auto)openAuto(m,s);updateLive()}}}catch(_:Exception){}};override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){main.post{if(g==generation&&running){state.text="● إعادة الاتصال";main.postDelayed({if(g==generation&&running)connect()},5000)}}};override fun onClosed(webSocket:WebSocket,code:Int,reason:String){main.post{if(g==generation&&running){state.text="● إعادة الاتصال";main.postDelayed({if(g==generation&&running)connect()},5000)}}}};sockets.add(client.newWebSocket(Request.Builder().url(url).build(),listener))}}
+              private fun openAuto(m:String,s:String){if(trades.any{it.market==m&&it.symbol==s})return;val q=quotes[key(m,s)]?:return;val ind=indicators[key(m,s)]?:return;if(ind.first !in 45.0..60.0)return;val d=ind.second*1.5;val av=available();if(d<=0||d>=q.price||av<=0)return;val qty=minOf(av*0.01/d,av*0.20/q.price);if(qty<=0)return;trades.add(Trade(m,s,"BUY",q.price,qty,q.price-d,q.price+ind.second*3));history.add("فتح آلي $s عند ${f(q.price)}");saveState()}
+              private fun updateLive(){if(tab==0&&::priceText.isInitialized){quotes[key("SPOT","BTCUSDT")]?.let{priceText.text=f(it.price)+" USDT"};wallet.text="قيمة المحفظة: ${f(equity())} USDT\nالمتاح: ${f(available())} USDT\nالمحقق: ${f(realized)} USDT";chart.invalidate()};if(tab==2&&::chart.isInitialized){quotes[key(market,symbol)]?.let{priceText.text=f(it.price)+" USDT"};chart.invalidate()}}
+              private fun loadHistory(){io.execute{for(m in listOf("SPOT","FUTURES"))for(s in names){try{val base=if(m=="SPOT")"https://data-api.binance.vision/api/v3/klines" else "https://fapi.binance.com/fapi/v1/klines";val req=Request.Builder().url("$base?symbol=$s&interval=15m&limit=120").build();client.newCall(req).execute().use{resp->if(!resp.isSuccessful)throw Exception("HTTP");val a=JSONArray(resp.body!!.string());val closes=mutableListOf<Double>();val highs=mutableListOf<Double>();val lows=mutableListOf<Double>();for(i in 0 until a.length()-1){val r=a.getJSONArray(i);closes.add(r.getString(4).toDouble());highs.add(r.getString(2).toDouble());lows.add(r.getString(3).toDouble())};val changes=closes.zipWithNext{a,b->b-a}.takeLast(14);val gain=changes.map{maxOf(it,0.0)}.average();val loss=changes.map{maxOf(-it,0.0)}.average();val rsi=if(loss==0.0){if(gain==0.0)50.0 else 100.0}else 100-100/(1+gain/loss);val atr=(1 until closes.size).map{i->maxOf(highs[i]-lows[i],abs(highs[i]-closes[i-1]),abs(lows[i]-closes[i-1]))}.takeLast(14).average();main.post{val k=key(m,s);indicators[k]=rsi to atr;if(series[k].isNullOrEmpty())series[k]=closes.toMutableList();if(tab==2&&m==market&&s==symbol)navigate(2);if(tab==1&&m==market)navigate(1)}}}catch(_:Exception){}}}}
+              inner class ChartView:View(this@MainActivity){private val paint=Paint(Paint.ANTI_ALIAS_FLAG);override fun onMeasure(w:Int,h:Int){setMeasuredDimension(MeasureSpec.getSize(w),dp(150))};override fun onDraw(c:Canvas){super.onDraw(c);val k=if(tab==0)key("SPOT","BTCUSDT")else key(market,symbol);val a=series[k]?:return;if(a.size<2)return;val lo=a.minOrNull()?:return;val hi=a.maxOrNull()?:return;val range=(hi-lo).coerceAtLeast(0.000001);paint.color=0xff304256.toInt();paint.strokeWidth=dp(1).toFloat();for(i in 1..3)c.drawLine(0f,height*i/4f,width.toFloat(),height*i/4f,paint);val path=Path();a.forEachIndexed{i,v->val x=i.toFloat()/(a.size-1)*width;val y=height-((v-lo)/range*height).toFloat();if(i==0)path.moveTo(x,y)else path.lineTo(x,y)};paint.color=green;paint.strokeWidth=dp(2).toFloat();paint.style=Paint.Style.STROKE;c.drawPath(path,paint);paint.style=Paint.Style.FILL}}
           }
           EOF
-
-      - name: Build debug APK
+      - name: Save Android source files to repository
         run: |
-          gradle --no-daemon assembleDebug --stacktrace
-
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -e
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add settings.gradle.kts build.gradle.kts app
+          if ! git diff --cached --quiet; then
+            git commit -m "Update SmartTraderAI professional V3.1"
+            git push
           fi
-
-          ls -lh "$APK"
-
-      - name: Upload SmartTraderAI APK
+      - name: Build APK
+        run: gradle assembleDebug
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SmartTraderAI-Android-APK
+          name: SmartTraderAI-Android-APK-v3-1
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
