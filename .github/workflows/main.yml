@@ -23,9 +23,29 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+ 
+     name: Configure Android SDK
+  shell: bash
+  run: |
+    export ANDROID_HOME=/usr/local/lib/android/sdk
+    export ANDROID_SDK_ROOT=$ANDROID_HOME
 
-      - name: Configure Android SDK
-        uses: android-actions/setup-android@v3
+    echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+    echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+
+    SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)
+
+    if [ -z "$SDKMANAGER" ]; then
+      echo "ERROR: sdkmanager not found"
+      exit 1
+    fi
+
+    yes | "$SDKMANAGER" --licenses
+
+    "$SDKMANAGER" --install \
+      "platform-tools" \
+      "platforms;android-35" \
+      "build-tools;35.0.0"
 
       - name: Install Android SDK packages
         run: |
