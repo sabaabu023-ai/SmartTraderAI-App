@@ -692,9 +692,11 @@ jobs:
 
                                   val k = key(marketName, symbol)
 
-                                  synchronized(coins) {
-                                      val coin = coins[k] ?: continue
+                                  val coin = synchronized(coins) {
+                                      coins[k]
+                                  } ?: continue
 
+                                  synchronized(coins) {
                                       coin.price = price
                                       coin.change = change
                                       coin.volume = volume
