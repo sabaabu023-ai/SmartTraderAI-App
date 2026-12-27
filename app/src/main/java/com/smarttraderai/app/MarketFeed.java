@@ -4,6 +4,7 @@ import android.os.SystemClock;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.*;
 import org.json.*;
 
@@ -13,7 +14,9 @@ final class MarketFeed {
     static final class Quote {
         final String key; final double price,change,volume; final long event,received; final boolean stream;
         Quote(String k,double p,double c,double v,long e,long r,boolean s){key=k;price=p;change=c;volume=v;event=e;received=r;stream=s;}
-        boolean fresh(){return SystemClock.elapsedRealtime()-received<=FRESH&&event>0&&System.currentTimeMillis()-event<=FRESH;}
+        long receivedAge(){return SystemClock.elapsedRealtime()-received;}
+        long sourceAge(){return System.currentTimeMillis()-event;}
+        boolean fresh(){return MarketIntelligence.quoteFresh(price,event,receivedAge(),System.currentTimeMillis());}
     }
     static final class Bars {
         final List<Indicators.Candle> candles; final Indicators values; final long received;
@@ -23,6 +26,8 @@ final class MarketFeed {
         final String market; volatile String error=""; volatile long lastStream=0,lastRest=0,connectedAt=0;
         volatile Set<String> symbols=Collections.emptySet(); volatile WebSocket socket;
         volatile long lastDiscovery=0,lastRestAttempt=0,blockedUntil=0,scanPauseUntil=0; volatile String scanError=""; int attempt=0;
+        volatile long lastRestDuration=-1,lastStreamLag=-1,lastScanDuration=-1;
+        final AtomicLong requests=new AtomicLong(),errors=new AtomicLong(),bodyBytes=new AtomicLong(),scanFull=new AtomicLong(),scanDelta=new AtomicLong();
         State(String market){this.market=market;}
         String status(){
             long now=SystemClock.elapsedRealtime();
@@ -39,7 +44,8 @@ final class MarketFeed {
     private final ConcurrentHashMap<String,Indicators> primary=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,Long> scanAttempts=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,String> scanStates=new ConcurrentHashMap<>();
-    volatile boolean scanEnabled=true;
+    private final ConcurrentHashMap<String,List<Indicators.Candle>> scanWindows=new ConcurrentHashMap<>();
+    volatile boolean scanEnabled=true,eco=false;
     private final ConcurrentHashMap<String,Quote> quotes=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,Bars> history=new ConcurrentHashMap<>();
     final State spot=new State(SPOT), futures=new State(FUTURES);
@@ -56,7 +62,7 @@ final class MarketFeed {
     Indicators analysis(String k,String frame){
         Bars b=bars(k,frame);Indicators detail=b==null?null:b.values;
         Indicators core=frame.equals("15m")?primary.get(k):null;
-        return detail==null?core:core==null||detail.candle>=core.candle?detail:core;
+        return detail==null?core:core==null||detail.candle>core.candle||detail.candle==core.candle&&detail.sampleCount>=core.sampleCount?detail:core;
     }
     Indicators analysis(String k){return analysis(k,"15m");}
     boolean checked(String k){return scanAttempts.containsKey(k)||primary.containsKey(k);}
@@ -80,6 +86,7 @@ final class MarketFeed {
     private String get(String url)throws IOException {
         State s=url.startsWith("https://fapi.binance.com")?futures:spot;
         if(SystemClock.elapsedRealtime()<s.blockedUntil)throw new IOException("انتظار حد الطلبات");
+        s.requests.incrementAndGet();
         try(Response r=rest.newCall(new Request.Builder().url(url).build()).execute()){
             if(r.code()==429||r.code()==418||r.code()==451||r.code()==403){
                 long delay=r.code()==418?900000:r.code()==429?120000:300000;
@@ -87,8 +94,8 @@ final class MarketFeed {
                 s.blockedUntil=Math.max(s.blockedUntil,SystemClock.elapsedRealtime()+delay);
             }
             if(!r.isSuccessful()||r.body()==null)throw new IOException("HTTP "+r.code());
-            return r.body().string();
-        }
+            String body=r.body().string();s.bodyBytes.addAndGet(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);return body;
+        }catch(IOException e){s.errors.incrementAndGet();throw e;}
     }
     synchronized void start(){
         if(active)return;
@@ -132,6 +139,8 @@ final class MarketFeed {
                 primary.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
                 scanAttempts.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
                 scanStates.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
+                scanWindows.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
+                quotes.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
             }
         }catch(Exception e){if(valid(g))s.error="قائمة الأزواج: "+e.getMessage();}
         if(!valid(g))return;
@@ -149,7 +158,8 @@ final class MarketFeed {
         if(s.lastRestAttempt==0||now-s.lastRestAttempt>=period){
             s.lastRestAttempt=now;
             try{
-                JSONArray arr=new JSONArray(get(base(s)+"/ticker/24hr"));
+                long started=SystemClock.elapsedRealtime();
+                JSONArray arr=new JSONArray(get(base(s)+"/ticker/24hr"));s.lastRestDuration=SystemClock.elapsedRealtime()-started;
                 if(!valid(g))return;
                 int count=ingest(s,arr,false,SystemClock.elapsedRealtime(),g);
                 if(count>0){s.lastRest=SystemClock.elapsedRealtime();if(!live)s.error="";}
@@ -197,7 +207,7 @@ final class MarketFeed {
             Quote q=parse(s.market,x,stream,received,now);if(q==null||!s.symbols.contains(q.key))continue;
             if(!valid(g))break;
             quotes.compute(q.key,(k,old)->!valid(g)?old:old==null||q.event>old.event||q.event==old.event&&q.received>=old.received&&(q.stream||!old.stream)?q:old);
-            if(q.fresh())count++;
+            if(q.fresh()){count++;if(stream)s.lastStreamLag=now-q.event;}
         }
         return count;
     }
@@ -213,7 +223,7 @@ final class MarketFeed {
         return candles;
     }
     private void putPrimary(String key,Indicators value){
-        if(value!=null)primary.compute(key,(k,old)->old==null||value.candle>=old.candle?value:old);
+        if(value!=null)primary.compute(key,(k,old)->old==null||value.candle>old.candle||value.candle==old.candle&&value.sampleCount>=old.sampleCount?value:old);
     }
     private void scan(State s,int g){
         if(!valid(g)||!scanEnabled||s.symbols.isEmpty())return;
@@ -223,17 +233,36 @@ final class MarketFeed {
         // Oldest attempt first; among unvisited pairs, highest quote volume first.
         for(String k:s.symbols){
             long prev=scanAttempts.getOrDefault(k,-1L);Indicators v=analysis(k);
-            if(v!=null&&v.fresh(wall))continue;
-            if(prev>=0&&now-prev<180000)continue;
+            if(MarketIntelligence.current(v,wall))continue;
+            long retry=scanStatus(k).equals("ERROR")||scanStatus(k).equals("INSUFFICIENT")?180000:25000;
+            if(prev>=0&&now-prev<retry)continue;
             Quote q=quotes.get(k);double vol=q!=null&&Double.isFinite(q.volume)?q.volume:0;
             if(best==null||prev<oldest||prev==oldest&&vol>volume){best=k;oldest=prev;volume=vol;}
         }
         if(best==null)return;
         scanAttempts.put(best,now);scanStates.put(best,"LOADING");
+        s.scanPauseUntil=now+(eco?4000:0);
+        long started=SystemClock.elapsedRealtime();
         try{
-            List<Indicators.Candle> candles=fetchCandles(best,"15m",120);
-            Indicators v=Indicators.calculate(candles,System.currentTimeMillis());
-            if(valid(g)){putPrimary(best,v);scanStates.put(best,v==null?"INSUFFICIENT":"COMPLETE");s.scanError="";}
+            List<Indicators.Candle> prior=scanWindows.get(best),candles=null;
+            if(ScanWindow.canRefresh(prior,wall,Indicators.INTERVAL)){
+                s.scanDelta.incrementAndGet();
+                candles=ScanWindow.merge(prior,fetchCandles(best,"15m",ScanWindow.DELTA),System.currentTimeMillis(),Indicators.INTERVAL);
+            }
+            if(candles==null){
+                s.scanFull.incrementAndGet();
+                candles=ScanWindow.merge(null,fetchCandles(best,"15m",ScanWindow.LIMIT),System.currentTimeMillis(),Indicators.INTERVAL);
+            }
+            Indicators v=candles==null?null:Indicators.calculate(candles,System.currentTimeMillis());
+            if(valid(g)){
+                if(candles!=null&&v!=null){
+                    if(scanWindows.size()>=1600&&!scanWindows.containsKey(best)){
+                        Iterator<String> it=scanWindows.keySet().iterator();if(it.hasNext())scanWindows.remove(it.next());
+                    }
+                    scanWindows.put(best,candles);putPrimary(best,v);
+                }
+                scanStates.put(best,v==null?"INSUFFICIENT":"COMPLETE");s.scanError="";s.lastScanDuration=SystemClock.elapsedRealtime()-started;
+            }
         }catch(Exception e){
             if(valid(g)){scanStates.put(best,"ERROR");s.scanPauseUntil=SystemClock.elapsedRealtime()+15000;s.scanError="الماسح: "+e.getMessage();}
         }
@@ -245,7 +274,7 @@ final class MarketFeed {
         long now=SystemClock.elapsedRealtime();
         if(now-chartAttempts.getOrDefault(id,-60000L)<25000)return;
         Bars b=history.get(id);
-        if(b!=null&&now-b.received<60000&&b.values!=null&&b.values.fresh(System.currentTimeMillis()))return;
+        if(b!=null&&now-b.received<60000&&b.values!=null&&MarketIntelligence.current(b.values,System.currentTimeMillis()))return;
         if(now<state(key.split(":")[0]).blockedUntil)return;
         chartBusy=true;chartAttempts.put(id,now);int g=generation;
         chartIO.execute(()->{
@@ -253,7 +282,7 @@ final class MarketFeed {
                 List<Indicators.Candle> candles=fetchCandles(key,frame,240);
                 if(valid(g)&&!candles.isEmpty()) {
                     Bars bars=new Bars(candles,frame);
-                    if(history.size()>=24&&!history.containsKey(id)){
+                    if(history.size()>=32&&!history.containsKey(id)){
                         String least=null;long time=Long.MAX_VALUE;
                         for(Map.Entry<String,Bars> x:history.entrySet())if(x.getValue().received<time){time=x.getValue().received;least=x.getKey();}
                         if(least!=null)history.remove(least);

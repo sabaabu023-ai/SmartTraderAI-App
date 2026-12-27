@@ -13,9 +13,10 @@ public final class Indicators {
     }
     final double rsi,macd,signal,fast,slow,atr,ema9,ema21,ema200,close,volumeRatio,support,resistance,bollLow,bollHigh,vwap,adx;
     final long candle,period;
+    final int sampleCount;
     final SmartSignal assessment;
-    private Indicators(double r,double m,double s,double f,double sl,double a,double e9,double e21,double e200,double close,double vr,double support,double resistance,double bl,double bh,double vwap,double adx,long c,long period){
-        rsi=r;macd=m;signal=s;fast=f;slow=sl;atr=a;ema9=e9;ema21=e21;ema200=e200;this.close=close;volumeRatio=vr;this.support=support;this.resistance=resistance;bollLow=bl;bollHigh=bh;this.vwap=vwap;this.adx=adx;candle=c;this.period=period;assessment=SmartSignal.calculate(this);
+    private Indicators(double r,double m,double s,double f,double sl,double a,double e9,double e21,double e200,double close,double vr,double support,double resistance,double bl,double bh,double vwap,double adx,long c,long period,int count){
+        rsi=r;macd=m;signal=s;fast=f;slow=sl;atr=a;ema9=e9;ema21=e21;ema200=e200;this.close=close;volumeRatio=vr;this.support=support;this.resistance=resistance;bollLow=bl;bollHigh=bh;this.vwap=vwap;this.adx=adx;candle=c;this.period=period;sampleCount=count;assessment=SmartSignal.calculate(this);
     }
     static double[] ema(double[] x,int n){
         double[] out=new double[x.length]; out[0]=x[0]; double k=2.0/(n+1);
@@ -65,7 +66,7 @@ public final class Indicators {
         double variance=0;for(int i=n-20;i<n;i++)variance+=Math.pow(p[i]-avg,2)/20;
         double std=Math.sqrt(variance),lastVol=c.get(n-1).volume;
         double vr=volumeValid&&priorVol>0?lastVol/(priorVol/20):Double.NaN;
-        return new Indicators(rsi,m[n-1],sig[n-1],e20[n-1],e50[n-1],atr,e9[n-1],e21[n-1],n>=200?ema(p,200)[n-1]:Double.NaN,p[n-1],vr,support,resistance,avg-2*std,avg+2*std,volumeValid&&volSum>0?weighted/volSum:Double.NaN,dxCount>=14?adx:Double.NaN,c.get(n-1).time,period);
+        return new Indicators(rsi,m[n-1],sig[n-1],e20[n-1],e50[n-1],atr,e9[n-1],e21[n-1],n>=200?ema(p,200)[n-1]:Double.NaN,p[n-1],vr,support,resistance,avg-2*std,avg+2*std,volumeValid&&volSum>0?weighted/volSum:Double.NaN,dxCount>=14?adx:Double.NaN,c.get(n-1).time,period,n);
     }
     boolean fresh(long now){return now>=candle+period&&now<candle+2*period+Math.min(60000,period/4);}
     int direction(){return SmartSignal.evaluate(this).direction;}
