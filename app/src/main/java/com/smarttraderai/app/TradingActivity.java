@@ -146,8 +146,7 @@ public class TradingActivity extends Activity {
         adapter.items=items;adapter.notifyDataSetChanged();
         if(!force&&anchor!=null){for(int i=0;i<items.size();i++)if(items.get(i).key.equals(anchor)){marketList.setSelectionFromTop(i,top);break;}}
         int fresh=0,analyzed=0;for(MarketFeed.Quote q:all){if(q.fresh())fresh++;Indicators v=feed.analysis(q.key);if(v!=null&&v.fresh(System.currentTimeMillis()))analyzed++;}
-        marketCount.setText("الأزواج "+all.size()+"  •  أسعار حديثة "+fresh+"  •  تحليل حديث "+analyzed+"
-المعروض "+items.size()+(onlyFavorites?"  •  المفضلة":""));
+        marketCount.setText("الأزواج "+all.size()+"  •  أسعار حديثة "+fresh+"  •  تحليل حديث "+analyzed+"\nالمعروض "+items.size()+(onlyFavorites?"  •  المفضلة":""));
     }
     class QuoteAdapter extends BaseAdapter {
         List<MarketFeed.Quote> items=new ArrayList<>();
