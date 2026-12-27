@@ -21,7 +21,7 @@ final class SmartSignal {
         if(i.rsi>72||i.rsi<28){dir=0;caution="تشبع RSI؛ لا إشارة دخول.";}
         else if(trend==0||momentum==0||trend!=momentum){dir=0;caution="تعارض الاتجاه والزخم؛ الانتظار.";}
         else if(!Double.isFinite(i.volumeRatio)||i.volumeRatio<.6){dir=0;caution="الحجم غير كافٍ أو غير متاح.";}
-        else if(i.adx<18){dir=0;caution="قوة اتجاه ضعيفة.";}
+        else if(!Double.isFinite(i.adx)||i.adx<18){dir=0;caution="قوة اتجاه ضعيفة.";}
         else if(!PaperEngine.positive(i.atr)||i.atr/i.close>.08){dir=0;caution="تذبذب مرتفع أو غير قابل للحساب.";}
         else if(dir==0)caution="درجة التوافق غير حاسمة.";
         else if(dir==1&&i.resistance>i.close&&i.resistance-i.close<i.atr)caution="مقاومة فنية قريبة.";

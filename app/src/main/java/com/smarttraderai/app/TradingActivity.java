@@ -16,22 +16,27 @@ public class TradingActivity extends Activity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private MarketFeed feed; private PaperEngine ledger; private SharedPreferences prefs;
     private boolean running,auto,storeFault,fixture;
+    private DecisionJournal journal;
+    private MarketIntelligence.Pulse spotPulse,futuresPulse;
+    private long pulseAt=-10000,lastWatch=-30000,lastDecision=0,lastJournalRender=-1;
+    private List<String> monitored=new ArrayList<>();
     private String market=MarketFeed.SPOT,selected="SPOT:BTCUSDT",query="",sort="volume",frame="15m";
     private boolean onlyFavorites=false;private final Set<String> favorites=new HashSet<>();
     private int tab=0,rotation=0;private long lastList=0,lastAuto=0;
     private LinearLayout root,body,nav; private TextView connectivity,equity,cash,profit,marketCount,summary,selectedPrice,metrics,autoLabel,diagnostics,statusTrade;
     private TextView analysisSummary,signalTitle,signalReasons,multiFrame,scenario,performance,priceSource;
+    private TextView riskInfo,decisionInfo,pulseSpotView,pulseFuturesView,feedMetrics,journalText;
     private final ArrayList<TextView> topRows=new ArrayList<>();
     private long lastAnalysisRefresh=-3000;
     private TextView[] tabs;private ListView marketList;private QuoteAdapter adapter;private CandleChart chart;private EditText amount;
-    private final Runnable pulse=new Runnable(){@Override public void run(){if(!running)return;cycle();handler.postDelayed(this,1000);}};
+    private final Runnable pulse=new Runnable(){@Override public void run(){if(!running)return;cycle();handler.postDelayed(this,feed.eco?1500:1000);}};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         fixture=(getApplicationInfo().flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0&&getIntent().getBooleanExtra("smoke_fixture",false);
         prefs=getSharedPreferences(fixture?"smarttrader_v4_fixture":"smarttrader_v4",MODE_PRIVATE);
         try{ledger=LedgerStore.load(prefs);}catch(Exception e){ledger=new PaperEngine();storeFault=true;}
         favorites.addAll(prefs.getStringSet("favorites",Collections.emptySet()));
-        feed=new MarketFeed(fixture);feed.scanEnabled=prefs.getBoolean("scanEnabled",true);
+        journal=JournalStore.load(prefs);feed=new MarketFeed(fixture);feed.scanEnabled=prefs.getBoolean("scanEnabled",true);feed.eco=prefs.getBoolean("eco",false);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         root=column();root.setBackgroundColor(BG);root.setPadding(dp(14),dp(10),dp(14),dp(8));
         root.setOnApplyWindowInsetsListener((v,insets)->{
@@ -40,7 +45,7 @@ public class TradingActivity extends Activity {
         });
         LinearLayout header=row();ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.ic_logo);
         header.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));
-        LinearLayout brand=column();brand.addView(label("Smart Trader AI",20,GOLD,true));brand.addView(label("V4.1 ANALYSIS  •  محاكاة فقط",11,MUTED,false));
+        LinearLayout brand=column();brand.addView(label("Smart Trader AI",20,GOLD,true));brand.addView(label("V4.2 INTELLIGENCE  •  محاكاة فقط",11,MUTED,false));
         header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         connectivity=label("جاري الاتصال",11,MUTED,true);header.addView(connectivity);
         root.addView(header);
@@ -51,7 +56,7 @@ public class TradingActivity extends Activity {
         add(root,nav,5);setContentView(root);show(0);
     }
     @Override protected void onStart(){super.onStart();running=true;feed.start();handler.removeCallbacks(pulse);handler.post(pulse);}
-    @Override protected void onStop(){running=false;auto=false;handler.removeCallbacks(pulse);feed.stop();super.onStop();}
+    @Override protected void onStop(){if(auto){journal.event("—","إيقاف الآلي","مغادرة التطبيق؛ تم إيقاف المحاكاة التلقائية.",-1,-1,0,System.currentTimeMillis());JournalStore.save(prefs,journal);}running=false;auto=false;handler.removeCallbacks(pulse);feed.stop();super.onStop();}
     @Override protected void onDestroy(){feed.dispose();super.onDestroy();}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -70,9 +75,9 @@ public class TradingActivity extends Activity {
     private String marketName(String key){return key.startsWith("SPOT:")?"Spot":"Futures 1x";}
     private void show(int index){
         tab=index;body.removeAllViews();equity=cash=profit=marketCount=summary=selectedPrice=metrics=autoLabel=diagnostics=statusTrade=null;
-        adapter=null;marketList=null;chart=null;amount=null;analysisSummary=signalTitle=signalReasons=multiFrame=scenario=performance=priceSource=null;topRows.clear();lastAnalysisRefresh=-3000;
-        for(int i=0;i<tabs.length;i++){tabs[i].setTextColor(i==index?BG:MUTED);tabs[i].setBackground(shape(i==index?GOLD:PANEL,10));}
-        if(index==0)home();else if(index==1)markets();else if(index==2)tradePage();else if(index==3)positions();else settings();
+        adapter=null;marketList=null;chart=null;amount=null;analysisSummary=signalTitle=signalReasons=multiFrame=scenario=performance=priceSource=null;topRows.clear();lastAnalysisRefresh=-3000;riskInfo=decisionInfo=pulseSpotView=pulseFuturesView=feedMetrics=journalText=null;lastJournalRender=-1;
+        for(int i=0;i<tabs.length;i++){tabs[i].setTextColor(i==(index==5?0:index==6?4:index)?BG:MUTED);tabs[i].setBackground(shape(i==(index==5?0:index==6?4:index)?GOLD:PANEL,10));}
+        if(index==0)home();else if(index==1)markets();else if(index==2)tradePage();else if(index==3)positions();else if(index==5)pulsePage();else if(index==6)journalPage();else settings();
         refresh();
     }
     private void home(){
@@ -80,11 +85,11 @@ public class TradingActivity extends Activity {
         add(wallet,label("قيمة المحفظة الافتراضية (تقديرية)",13,MUTED,false),0);
         equity=label("—",29,GOLD,true);add(wallet,equity,5);
         cash=label("",13,TEXT,false);profit=label("",13,GREEN,true);add(wallet,cash,6);add(wallet,profit,4);
-        heading(c,"التحليل الفني للسوق");
+        heading(c,"نبض السوق • ذكاء القرار");
         LinearLayout scan=card(c);analysisSummary=label("جارٍ تحليل الشموع...",14,TEXT,true);add(scan,analysisSummary,0);
         add(scan,label("تقييم حسابي للشموع المغلقة 15 دقيقة • ليس احتمال الربح",11,MUTED,false),6);
-        add(scan,button("فتح ماسح السوق",()->{sort="signal";onlyFavorites=false;query="";show(1);}),7);
-        heading(c,"أفضل 10 إشارات • 15د");
+        pair(scan,"نبض السوق",()->show(5),"فتح ماسح السوق",()->{sort="signal";onlyFavorites=false;query="";show(1);});
+        heading(c,"أفضل 10 مرشحات فنية • 15د");
         LinearLayout leaders=card(c);
         for(int i=0;i<10;i++){
             TextView t=label("",13,TEXT,true);t.setPadding(dp(5),dp(8),dp(5),dp(8));
@@ -98,7 +103,7 @@ public class TradingActivity extends Activity {
         LinearLayout t=card(c);summary=label("",14,MUTED,false);add(t,summary,0);
         add(t,button("فتح الرسم والتحليل الورقي",()->show(2)),8);
         LinearLayout a=card(c);autoLabel=label("",14,GOLD,true);add(a,autoLabel,0);
-        add(a,button("إدارة التداول الآلي",()->show(4)),8);
+        pair(a,"إدارة التداول الآلي",()->show(4),"سجل القرارات",()->show(6));
         add(c,label("الأسعار من بيانات السوق العامة. لا يتم إرسال أي أمر تداول حقيقي.",12,MUTED,false),10);
     }
     private void markets(){
@@ -118,15 +123,20 @@ public class TradingActivity extends Activity {
         updateList(true);
     }
     private void switchMarket(String m){market=m;selected=m+":BTCUSDT";query="";show(1);}
-    private SmartSignal validSignal(String key){
-        Indicators i=feed.analysis(key);MarketFeed.Quote q=feed.quote(key);
-        return i!=null&&i.fresh(System.currentTimeMillis())&&q!=null&&q.fresh()?SmartSignal.evaluate(i):null;
+    private MarketIntelligence.Candidate candidate(String key){
+        MarketFeed.Quote q=feed.quote(key);return candidate(key,q,System.currentTimeMillis());
     }
-    private double metric(MarketFeed.Quote q){
+    private MarketIntelligence.Candidate candidate(String key,MarketFeed.Quote q,long now){
+        return MarketIntelligence.candidate(feed.analysis(key),q==null?Double.NaN:q.price,q==null?Double.NaN:q.volume,q!=null&&q.fresh(),key.startsWith("SPOT:"),now);
+    }
+    private MarketIntelligence.Decision decision(String key){
+        MarketFeed.Quote q=feed.quote(key);long now=System.currentTimeMillis();
+        return MarketIntelligence.decide(feed.analysis(key,"5m"),feed.analysis(key),feed.analysis(key,"1h"),q==null?Double.NaN:q.price,q==null?Double.NaN:q.volume,q!=null&&q.fresh(),key.startsWith("SPOT:"),key.startsWith("SPOT:")?spotPulse:futuresPulse,now);
+    }
+    private double metric(MarketFeed.Quote q,MarketIntelligence.Candidate c){
         if(sort.equals("signal")||sort.equals("bull")||sort.equals("bear")){
-            SmartSignal v=validSignal(q.key);if(v==null)return Double.NaN;
-            if(sort.equals("bull")&&v.direction!=1||sort.equals("bear")&&v.direction!=-1)return Double.NaN;
-            return v.direction==0?-1:v.score;
+            if(sort.equals("bull")&&c.direction!=1||sort.equals("bear")&&c.direction!=-1)return Double.NaN;
+            return c.rank();
         }
         return sort.equals("volume")?q.volume:q.change;
     }
@@ -134,18 +144,19 @@ public class TradingActivity extends Activity {
         if(adapter==null)return;
         long now=SystemClock.elapsedRealtime();if(!force&&now-lastList<3000)return;lastList=now;
         List<MarketFeed.Quote> all=feed.available(market);
-        ArrayList<MarketFeed.Quote> items=new ArrayList<>();
+        ArrayList<MarketFeed.Quote> items=new ArrayList<>();HashMap<String,Double> metricsSnapshot=new HashMap<>();long wall=System.currentTimeMillis();
         for(MarketFeed.Quote q:all)if(sym(q.key).contains(query)&&(!onlyFavorites||favorites.contains(q.key))){
-            if((sort.equals("bull")||sort.equals("bear"))&&!Double.isFinite(metric(q)))continue;
-            items.add(q);
+            double value=metric(q,candidate(q.key,q,wall));
+            if((sort.equals("bull")||sort.equals("bear"))&&!Double.isFinite(value))continue;
+            metricsSnapshot.put(q.key,value);items.add(q);
         }
-        HashMap<String,Double> metricsSnapshot=new HashMap<>();for(MarketFeed.Quote item:items)metricsSnapshot.put(item.key,metric(item));
+        
         Collections.sort(items,(a,b)->{double x=metricsSnapshot.get(a.key),y=metricsSnapshot.get(b.key);if(!Double.isFinite(x))return Double.isFinite(y)?1:a.key.compareTo(b.key);if(!Double.isFinite(y))return -1;int cmp=sort.equals("loss")?Double.compare(x,y):Double.compare(y,x);return cmp==0?a.key.compareTo(b.key):cmp;});
         int first=marketList.getFirstVisiblePosition(),top=marketList.getChildCount()>0?marketList.getChildAt(0).getTop():0;
         String anchor=first<adapter.items.size()?adapter.items.get(first).key:null;
         adapter.items=items;adapter.notifyDataSetChanged();
         if(!force&&anchor!=null){for(int i=0;i<items.size();i++)if(items.get(i).key.equals(anchor)){marketList.setSelectionFromTop(i,top);break;}}
-        int fresh=0,analyzed=0;for(MarketFeed.Quote q:all){if(q.fresh())fresh++;Indicators v=feed.analysis(q.key);if(v!=null&&v.fresh(System.currentTimeMillis()))analyzed++;}
+        int fresh=0,analyzed=0;for(MarketFeed.Quote q:all){if(q.fresh())fresh++;Indicators v=feed.analysis(q.key);if(MarketIntelligence.current(v,System.currentTimeMillis()))analyzed++;}
         marketCount.setText("الأزواج "+all.size()+"  •  أسعار حديثة "+fresh+"  •  تحليل حديث "+analyzed+"\nالمعروض "+items.size()+(onlyFavorites?"  •  المفضلة":""));
     }
     class QuoteAdapter extends BaseAdapter {
@@ -156,12 +167,11 @@ public class TradingActivity extends Activity {
             LinearLayout r;if(convert==null){r=row();r.setPadding(dp(12),dp(12),dp(12),dp(12));r.setBackground(shape(PANEL,10));LinearLayout names=column();names.addView(label("",15,TEXT,true));names.addView(label("",11,MUTED,false));r.addView(names,new LinearLayout.LayoutParams(0,-2,1));LinearLayout nums=column();nums.addView(label("",15,TEXT,true));nums.addView(label("",12,MUTED,false));r.addView(nums,new LinearLayout.LayoutParams(0,-2,1));}else r=(LinearLayout)convert;
             MarketFeed.Quote q=items.get(p);LinearLayout a=(LinearLayout)r.getChildAt(0),b=(LinearLayout)r.getChildAt(1);
             ((TextView)a.getChildAt(0)).setText(sym(q.key)+(favorites.contains(q.key)?" ★":""));
-            SmartSignal signal=validSignal(q.key);
-            Indicators i=feed.analysis(q.key);
+            MarketIntelligence.Candidate c=candidate(q.key);Indicators i=feed.analysis(q.key);
             String freshness=q.fresh()?(q.stream?"بث":"REST"):Double.isFinite(q.price)?"سعر قديم":"بانتظار السعر";
             TextView detail=(TextView)a.getChildAt(1);
-            detail.setText(freshness+" • "+(signal!=null?signal.label()+" "+signal.score+"/100":i!=null?"تحليل غير محدث":feed.scanStatus(q.key).equals("INSUFFICIENT")?"بيانات غير كافية":feed.scanStatus(q.key).equals("ERROR")?"تعذر التحليل":"بانتظار التحليل"));
-            detail.setTextColor(signal==null||signal.direction==0?MUTED:signal.direction>0?GREEN:RED);
+            detail.setText(freshness+" • "+c.status.label+(c.strength>=0?" | "+c.strength+"/100":"")+(c.risk>=0?" • مخاطر "+c.risk:""));
+            detail.setTextColor(c.status!=MarketIntelligence.Status.WATCH?MUTED:c.direction>0?GREEN:RED);
             ((TextView)b.getChildAt(0)).setText(price(q.price));TextView change=(TextView)b.getChildAt(1);change.setText(Double.isFinite(q.change)?money(q.change)+"%":"—");
             change.setTextColor(!q.fresh()||!Double.isFinite(q.change)?MUTED:q.change>=0?GREEN:RED);return r;
         }
@@ -177,11 +187,12 @@ public class TradingActivity extends Activity {
         heading(c,"نتيجة التحليل الفني");
         LinearLayout report=card(c);
         signalTitle=label("بانتظار الشموع",20,GOLD,true);add(report,signalTitle,0);
+        decisionInfo=label("",14,GOLD,true);add(report,decisionInfo,6);riskInfo=label("",13,TEXT,false);add(report,riskInfo,6);
         multiFrame=label("5m / 15m / 1h: بانتظار التحليل",13,MUTED,false);add(report,multiFrame,7);
         metrics=label("المؤشرات: بانتظار الشموع",13,TEXT,false);add(report,metrics,8);
         signalReasons=label("",13,MUTED,false);add(report,signalReasons,10);
         scenario=label("",13,GOLD,false);add(report,scenario,9);
-        add(report,label("الدرجة توافق قواعد فنية وليست احتمال ربح. VWAP المعروض متحرك لآخر 20 شمعة.",11,MUTED,false),8);
+        add(report,label("درجة التوافق ودرجة المخاطر الفنية ليستا احتمال ربح أو خسارة. القرار الآلي يعتمد 15د والأطر الثلاثة.",11,MUTED,false),8);
         LinearLayout order=card(c);add(order,label("صفقة ورقية • 1x",16,TEXT,true),0);
         amount=new EditText(this);amount.setText("25");amount.setTextColor(TEXT);amount.setHintTextColor(MUTED);amount.setHint("قيمة الصفقة USDT");amount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);amount.setSingleLine();add(order,amount,7);
         if(selected.startsWith("FUTURES:"))pair(order,"شراء Long",()->openManual(false),"بيع Short",()->openManual(true));
@@ -192,20 +203,20 @@ public class TradingActivity extends Activity {
         feed.requestBars(selected,frame);
     }
     private void openManual(boolean shortSide){
-        double n;try{n=Double.parseDouble(amount.getText().toString());}catch(Exception e){note("أدخل قيمة صالحة");return;}
-        MarketFeed.Quote q=feed.quote(selected);if(q==null||!q.fresh()||!feed.listed(selected)){note("لا يوجد سعر حديث؛ لا يمكن فتح صفقة");return;}
-        if(storeFault){note("تعذر حفظ المحفظة؛ راجع الإعدادات");return;}
+        double n;try{n=Double.parseDouble(amount.getText().toString());}catch(Exception e){manualReject("أدخل قيمة صالحة");return;}
+        MarketFeed.Quote q=feed.quote(selected);if(q==null||!q.fresh()||!feed.listed(selected)){manualReject("لا يوجد سعر حديث؛ لا يمكن فتح صفقة");return;}
+        if(storeFault){manualReject("تعذر حفظ المحفظة؛ راجع الإعدادات");return;}
         Indicators v=feed.analysis(selected);
-        if(v==null||!v.fresh(System.currentTimeMillis())||!PaperEngine.positive(v.atr)){note("انتظر تحميل المؤشرات");return;}
+        if(!MarketIntelligence.current(v,System.currentTimeMillis())||!PaperEngine.positive(v.atr)){manualReject("انتظر أحدث شمعة 15د مغلقة");return;}
         String err=ledger.open(selected,shortSide,q.price,n,Math.max(q.price*.005,2*v.atr),ledger.equity(feed.prices()),0,System.currentTimeMillis());
-        if(err==null){save();note("تم فتح صفقة ورقية");}else note(err);
+        if(err==null){save();recordEvent(selected,"فتح يدوي ورقي",shortSide?"Short بإرادة المستخدم":"Long بإرادة المستخدم");note("تم فتح صفقة ورقية");}else manualReject(err);
         refresh();
     }
     private void closeManual(String key){
         if(storeFault){note("تعذر حفظ المحفظة");return;}
         MarketFeed.Quote q=feed.quote(key);if(q==null||!q.fresh()){note("السعر غير حديث");return;}
-        if(ledger.close(key,q.price,"إغلاق يدوي",System.currentTimeMillis())==null){note("لا توجد صفقة مفتوحة");return;}
-        save();note("أغلقت الصفقة الورقية");if(tab==3)show(3);else refresh();
+        PaperEngine.Trade closed=ledger.close(key,q.price,"إغلاق يدوي",System.currentTimeMillis());if(closed==null){note("لا توجد صفقة مفتوحة");return;}
+        save();recordEvent(key,"إغلاق يدوي ورقي","صافي "+money(closed.net)+" USDT");note("أغلقت الصفقة الورقية");if(tab==3)show(3);else refresh();
     }
     private void positions(){
         LinearLayout c=scroll();LinearLayout stats=card(c);add(stats,label("الأداء • آخر 250 صفقة محفوظة",16,GOLD,true),0);
@@ -229,22 +240,72 @@ public class TradingActivity extends Activity {
         LinearLayout c=scroll();heading(c,"التداول التلقائي التجريبي");
         LinearLayout a=card(c);autoLabel=label("",16,GOLD,true);add(a,autoLabel,0);
         add(a,button("تشغيل / إيقاف المحاكاة الآلية",()->{
-            if(auto){auto=false;refresh();return;}
+            if(auto){auto=false;recordEvent("—","إيقاف الآلي","أوقف المستخدم الفتح التلقائي؛ المراكز الورقية المفتوحة تبقى تحت المراقبة.");refresh();return;}
             if(storeFault){note("تعذر حفظ المحفظة");return;}
-            new AlertDialog.Builder(this).setTitle("تشغيل ورقي فقط؟").setMessage("تُراقب أعلى ثلاثة أزواج حسب الحجم في كل سوق والزوج المختار. يلزم توافق 5 و15 دقيقة وساعة ودرجة 80 على 15 دقيقة. قواعد فنية تجريبية، ليست نموذجاً مدرباً. يتوقف عند مغادرة التطبيق.").setNegativeButton("إلغاء",null).setPositiveButton("تشغيل ورقي",(d,w)->{auto=running;refresh();}).show();
+            new AlertDialog.Builder(this).setTitle("تشغيل ورقي فقط؟").setMessage("تُراقب أفضل ثلاثة مرشحات في كل سوق والزوج المختار. يتطلب الفتح الآلي توافق الأطر الثلاثة، ودرجة 80 على 15د، وبيانات حديثة وحالة سوق متوافقة ومؤشر مخاطر ضمن الحدود. يتوقف عند مغادرة التطبيق.").setNegativeButton("إلغاء",null).setPositiveButton("تشغيل ورقي",(d,w)->{auto=running;if(auto)recordEvent("—","تشغيل الآلي","تم تفعيل المحاكاة الورقية بشرط تحقق قواعد المحرك.");refresh();}).show();
         }),7);
         add(a,label("حد أقصى 5 صفقات • 10% من قيمة المحفظة للصفقة • مخاطرة تقديرية حتى 1% لكل صفقة • رسوم افتراضية 0.1% لكل جانب • لا توجد رافعة إضافية.",12,MUTED,false),7);
+        add(a,button("سجل القرارات",()->show(6)),7);
         heading(c,"ماسح السوق");
         LinearLayout scanner=card(c);
         TextView scanToggle=label(feed.scanEnabled?"الماسح التدريجي: يعمل":"الماسح التدريجي: متوقف",14,GOLD,true);add(scanner,scanToggle,0);
         add(scanner,button("تشغيل / إيقاف المسح",()->{feed.scanEnabled=!feed.scanEnabled;prefs.edit().putBoolean("scanEnabled",feed.scanEnabled).apply();scanToggle.setText(feed.scanEnabled?"الماسح التدريجي: يعمل":"الماسح التدريجي: متوقف");}),6);
-        add(scanner,label("يحمل شموع 15د بالتتابع لجميع الأزواج. قد يستغرق المسح الكامل مدة طويلة ويستهلك بيانات؛ يفضل Wi-Fi. التحليل للأطر الأخرى عند اختيار الزوج.",12,MUTED,false),6);
+        TextView ecoToggle=label(feed.eco?"وضع التوفير: يعمل":"وضع التوفير: متوقف",13,GOLD,true);add(scanner,ecoToggle,8);
+        add(scanner,button("تبديل وضع التوفير",()->{feed.eco=!feed.eco;prefs.edit().putBoolean("eco",feed.eco).apply();ecoToggle.setText(feed.eco?"وضع التوفير: يعمل":"وضع التوفير: متوقف");}),5);
+        add(scanner,label("يحمّل شموع 15د كاملة أول مرة ثم الشموع الجديدة فقط عند الإمكان. وضع التوفير يبطئ المسح والواجهة ولا يخفف قواعد حداثة السعر.",12,MUTED,false),6);
         heading(c,"تشخيص الاتصال");LinearLayout d=card(c);diagnostics=label("",13,TEXT,false);add(d,diagnostics,0);
         add(d,button("إعادة الاتصال",()->{feed.stop();feed.start();refresh();}),8);
         heading(c,"محفظة الاختبار");
-        LinearLayout w=card(c);add(w,label(storeFault?"تعذر قراءة أو حفظ السجل. المعاملات معطلة حتى إعادة ضبطه.":"رصيد اختبار V4.1 مستقل، يبدأ بـ 1000 USDT.",13,MUTED,false),0);
-        add(w,button("إعادة ضبط المحفظة",()->new AlertDialog.Builder(this).setTitle("حذف السجل التجريبي؟").setMessage("سيتم حذف صفقات V4.1 وإعادة الرصيد الافتراضي إلى 1000 USDT.").setNegativeButton("إلغاء",null).setPositiveButton("إعادة ضبط",(dia,which)->{auto=false;ledger=new PaperEngine();storeFault=false;save();show(4);}).show()),8);
+        LinearLayout w=card(c);add(w,label(storeFault?"تعذر قراءة أو حفظ السجل. المعاملات معطلة حتى إعادة ضبطه.":"رصيد اختبار V4.2 مستقل، يبدأ بـ 1000 USDT.",13,MUTED,false),0);
+        add(w,button("إعادة ضبط المحفظة",()->new AlertDialog.Builder(this).setTitle("حذف السجل التجريبي؟").setMessage("سيتم حذف صفقات V4.2 وسجل القرارات وإعادة الرصيد الافتراضي إلى 1000 USDT.").setNegativeButton("إلغاء",null).setPositiveButton("إعادة ضبط",(dia,which)->{auto=false;ledger=new PaperEngine();journal=new DecisionJournal();JournalStore.save(prefs,journal);storeFault=false;save();show(4);}).show()),8);
         add(c,label("محاكاة تعليمية فقط. لا توجد مفاتيح API أو أوامر حقيقية. الفجوات والانقطاع والتمويل والانزلاق السعري غير ممثلة بالكامل.",12,MUTED,false),12);
+    }
+    private void pulsePage(){
+        LinearLayout c=scroll();heading(c,"نبض السوق");
+        LinearLayout a=card(c);add(a,label("Spot • 15 دقيقة",16,GOLD,true),0);pulseSpotView=label("",14,TEXT,false);add(a,pulseSpotView,6);
+        LinearLayout b=card(c);add(b,label("Futures 1x • 15 دقيقة",16,GOLD,true),0);pulseFuturesView=label("",14,TEXT,false);add(b,pulseFuturesView,6);
+        LinearLayout d=card(c);add(d,label("جودة الاتصال والبيانات",16,GOLD,true),0);feedMetrics=label("",12,MUTED,false);add(d,feedMetrics,6);
+        add(c,label("التصنيف لكل سوق مستقل بحسب عينة الشموع والأسعار الحديثة. لا يصنف السوق قبل بلوغ 20% من الأزواج و20 زوجاً على الأقل، أو جميع الأزواج إذا كان العدد أقل.",12,MUTED,false),8);
+        add(c,button("فتح ماسح الفرص",()->{sort="signal";show(1);}),8);
+    }
+    private void journalPage(){
+        LinearLayout c=scroll();heading(c,"سجل القرارات");
+        LinearLayout a=card(c);add(a,label("آخر 150 حدثاً محفوظاً • عرض آخر 50",13,GOLD,true),0);
+        journalText=label("",13,TEXT,false);add(a,journalText,8);
+        add(c,label("يسجل تغير حالة الزوج المختار والمحرك الآلي وفتح/إغلاق الصفقات؛ ليس سجلاً لجميع نبضات الأسعار.",12,MUTED,false),8);
+    }
+    private void recordEvent(String key,String action,String reason){
+        MarketIntelligence.Candidate c=key.contains(":")?candidate(key):null;
+        journal.event(key,action,reason,c==null?-1:c.strength,c==null?-1:c.risk,c==null?0:c.candle,System.currentTimeMillis());
+        if(!JournalStore.save(prefs,journal)){auto=false;Toast.makeText(this,"تعذر حفظ سجل القرارات؛ توقف الآلي",Toast.LENGTH_SHORT).show();}
+    }
+    private void manualReject(String reason){recordEvent(selected,"رفض فتح يدوي",reason);note(reason);}
+    private void ensurePulse(boolean force){
+        long now=System.currentTimeMillis(),elapsed=SystemClock.elapsedRealtime();
+        if(!force&&elapsed-pulseAt<(feed.eco?5000:3000))return;pulseAt=elapsed;
+        MarketIntelligence.PulseBuilder a=new MarketIntelligence.PulseBuilder(),b=new MarketIntelligence.PulseBuilder();
+        for(MarketFeed.Quote q:feed.available("SPOT"))a.add(feed.analysis(q.key),q.fresh(),now);
+        for(MarketFeed.Quote q:feed.available("FUTURES"))b.add(feed.analysis(q.key),q.fresh(),now);
+        spotPulse=a.finish(now);futuresPulse=b.finish(now);
+    }
+    private String pulseLine(MarketIntelligence.Pulse p){
+        if(p==null)return "بانتظار بيانات السوق";
+        return p.regime.label+"\nعينة حديثة "+p.sample+"/"+p.total+" • تغطية "+p.coverage()+"%\nصاعد "+p.up+" | هابط "+p.down+" | عرضي "+p.flat+
+            "\nعالية التذبذب "+p.volatileCount+" • متوسط ATR% "+money(p.avgAtrPercent);
+    }
+    private String ms(long n){return n<0?"—":n+" ms";}
+    private String latencyLine(MarketFeed.State s){
+        return s.market+"\nزمن طلب الأسعار "+ms(s.lastRestDuration)+" • فرق توقيت البث "+ms(s.lastStreamLag)+"\nزمن آخر تحليل "+ms(s.lastScanDuration)+
+            "\nطلبات REST "+s.requests.get()+" • أخطاء "+s.errors.get()+" • حمولة مفكوكة "+money(s.bodyBytes.get()/1048576.0)+" MB\nمسح كامل "+s.scanFull.get()+" • تحديث جزئي "+s.scanDelta.get();
+    }
+    private void refreshJournal(){
+        if(journalText==null)return;
+        int n=journal.entries.size();long signature=n==0?0:journal.entries.get(n-1).time;
+        if(signature==lastJournalRender)return;lastJournalRender=signature;
+        StringBuilder out=new StringBuilder();
+        for(int i=n-1;i>=Math.max(0,n-50);i--){DecisionJournal.Entry e=journal.entries.get(i);out.append(stamp(e.time)).append(" • ").append(e.key).append("\n").append(e.action).append(": ").append(e.reason);
+            if(e.strength>=0)out.append("\nتوافق ").append(e.strength).append("/100");if(e.risk>=0)out.append(" • مخاطر ").append(e.risk).append("/100");out.append("\n──────────\n");}
+        journalText.setText(n==0?"لا توجد قرارات مسجلة بعد":out.toString());
     }
     private void note(String t){if(statusTrade!=null)statusTrade.setText(t);Toast.makeText(this,t,Toast.LENGTH_SHORT).show();}
     private void save(){if(!LedgerStore.save(prefs,ledger)){storeFault=true;auto=false;note("تعذر حفظ السجل؛ تم إيقاف المحاكاة");}}
@@ -253,79 +314,102 @@ public class TradingActivity extends Activity {
         return (s.market.equals("SPOT")?"Spot":"Futures 1x")+": "+s.status()+" • "+fresh+" حديث / "+known+" معروف / "+s.symbols.size()+"\n"+(s.error.isEmpty()?"":s.error+"\n")+(s.scanError.isEmpty()?"":s.scanError+"\n");
     }
     private List<String> watch(){
+        long now=SystemClock.elapsedRealtime();
+        if(now-lastWatch<20000&&!monitored.isEmpty()&&monitored.get(0).equals(selected))return monitored;
+        lastWatch=now;
         LinkedHashSet<String> keys=new LinkedHashSet<>();keys.add(selected);
         for(String m:Arrays.asList("SPOT","FUTURES")){
-            ArrayList<MarketFeed.Quote> list=new ArrayList<>(feed.available(m));
+            ArrayList<MarketFeed.Quote> list=new ArrayList<>(feed.available(m));HashMap<String,Double> rank=new HashMap<>();
             list.removeIf(q->!q.fresh()||!Double.isFinite(q.volume));
-            list.sort((a,b)->Double.compare(b.volume,a.volume));
+            long wall=System.currentTimeMillis();
+            for(MarketFeed.Quote q:list){MarketIntelligence.Candidate c=candidate(q.key,q,wall);double r=c.rank();rank.put(q.key,c.watchable()&&Double.isFinite(r)?r:Math.min(10,Math.log10(Math.max(1,q.volume))));}
+            list.sort((a,b)->{int k=Double.compare(rank.get(b.key),rank.get(a.key));return k!=0?k:a.key.compareTo(b.key);});
             for(int i=0;i<Math.min(3,list.size());i++)keys.add(list.get(i).key);
         }
-        return new ArrayList<>(keys);
+        monitored=new ArrayList<>(keys);return monitored;
     }
     private void cycle(){
-        boolean changed=false;
+        boolean changed=false,journalChanged=false;
+        ensurePulse(false);
+        // Refresh selected frame first; other frames and watchlist are loaded in turn.
+        if(tab==2){feed.requestBars(selected,frame);feed.requestBars(selected,"5m");feed.requestBars(selected,"15m");feed.requestBars(selected,"1h");}
         if(!storeFault){
             for(PaperEngine.Position p:new ArrayList<>(ledger.positions.values())){
                 MarketFeed.Quote q=feed.quote(p.key);if(q==null||!q.fresh())continue;
                 String reason=ledger.exitReason(p,q.price);
-                if(reason!=null){ledger.close(p.key,q.price,reason,System.currentTimeMillis());changed=true;}
+                if(reason!=null){PaperEngine.Trade t=ledger.close(p.key,q.price,reason,System.currentTimeMillis());if(t!=null){recordEvent(p.key,"إغلاق آلي ورقي",reason+" • "+money(t.net)+" USDT");changed=true;}}
             }
-            if(auto){List<String> keys=watch();
+            if(auto){
+                List<String> keys=watch();
                 if(!keys.isEmpty()){
                     int step=(rotation++ & Integer.MAX_VALUE)%(keys.size()*3);
                     feed.requestBars(keys.get(step/3),Arrays.asList("5m","15m","1h").get(step%3));
                 }
                 long now=SystemClock.elapsedRealtime();
-                if(now-lastAuto>=5000){lastAuto=now;for(String key:keys){
-                    MarketFeed.Quote q=feed.quote(key);
-                    Indicators v=feed.analysis(key),five=feed.analysis(key,"5m"),hour=feed.analysis(key,"1h");
-                    if(q==null||!q.fresh()||!feed.listed(key)||v==null||!v.fresh(System.currentTimeMillis()))continue;
-                    int dir=SmartSignal.agreement(five,v,hour,System.currentTimeMillis());
-                    if(dir==0||dir<0&&key.startsWith("SPOT:")||!PaperEngine.positive(v.atr))continue;
-                    if(ledger.open(key,dir<0,q.price,25,Math.max(q.price*.005,v.atr*2),ledger.equity(feed.prices()),v.candle,System.currentTimeMillis())==null)changed=true;
-                }}
+                if(now-lastAuto>=5000){lastAuto=now;ensurePulse(true);
+                    for(String key:keys){
+                        if(ledger.positions.containsKey(key))continue;
+                        MarketIntelligence.Decision d=decision(key);
+                        if(d.direction()==0||!feed.listed(key)||!auto){journalChanged|=journal.observe(key,d,System.currentTimeMillis());continue;}
+                        MarketFeed.Quote q=feed.quote(key);Indicators v=feed.analysis(key);
+                        // Evaluate the exact immutable quote/indicator snapshots used for the paper fill.
+                        if(q==null||v==null)continue;
+                        long wall=System.currentTimeMillis();
+                        d=MarketIntelligence.decide(feed.analysis(key,"5m"),v,feed.analysis(key,"1h"),q.price,q.volume,q.fresh(),key.startsWith("SPOT:"),key.startsWith("SPOT:")?spotPulse:futuresPulse,wall);
+                        int dir=d.direction();if(dir==0){journalChanged|=journal.observe(key,d,System.currentTimeMillis());continue;}
+                        if(ledger.lastEntryCandle.getOrDefault(key,-1L)>=v.candle)continue;
+                        String err=ledger.open(key,dir<0,q.price,25,Math.max(q.price*.005,v.atr*2),ledger.equity(feed.prices()),v.candle,System.currentTimeMillis());
+                        if(err==null){journalChanged|=journal.observe(key,d,System.currentTimeMillis());changed=true;recordEvent(key,"فتح آلي ورقي",d.reason);}
+                        else journalChanged|=journal.observe(key,new MarketIntelligence.Decision(MarketIntelligence.Status.BLOCKED,d.candidate,d.aligned,"ضوابط المحفظة: "+err),System.currentTimeMillis());
+                    }
+                }
             }
         }
+        if(tab==2&&!auto&&SystemClock.elapsedRealtime()-lastDecision>=5000){lastDecision=SystemClock.elapsedRealtime();journalChanged|=journal.observe(selected,decision(selected),System.currentTimeMillis());}
+        if(journalChanged&&!JournalStore.save(prefs,journal)){auto=false;note("تعذر حفظ سجل القرارات؛ توقف الآلي");}
         if(changed){save();if(tab==3){show(3);return;}}
-        if(tab==2){
-            feed.requestBars(selected,frame);
-            feed.requestBars(selected,"5m");feed.requestBars(selected,"15m");feed.requestBars(selected,"1h");
-        }
         refresh();
     }
     private void refresh(){
+        ensurePulse(false);
         String a=feed.spot.status(),b=feed.futures.status();
         connectivity.setText(a.equals("بث مباشر")&&b.equals("بث مباشر")?"● مباشر":a.equals("غير متصل")&&b.equals("غير متصل")?"● انتظار":"● جزئي / REST");connectivity.setTextColor(a.equals("غير متصل")&&b.equals("غير متصل")?MUTED:GREEN);
         if(equity!=null){equity.setText(money(ledger.equity(feed.prices()))+" USDT");cash.setText("متاح "+money(ledger.cash)+"  |  محجوز "+money(ledger.locked()));profit.setText("محقق "+money(ledger.realized)+"  |  رسوم "+money(ledger.fees));profit.setTextColor(ledger.realized>=0?GREEN:RED);}
         if(marketCount!=null&&tab==0)marketCount.setText(feedLine(feed.spot)+feedLine(feed.futures));
         if(summary!=null){MarketFeed.Quote q=feed.quote(selected);summary.setText(sym(selected)+"  •  "+marketName(selected)+"\n"+(q==null?"بانتظار السعر":price(q.price)+" USDT"+(q.fresh()?"":" • قديم")));}
         if(autoLabel!=null)autoLabel.setText(auto?"الآلي: قيد التشغيل (ورقي)":"الآلي: متوقف");
-        if(diagnostics!=null)diagnostics.setText(feedLine(feed.spot)+feedLine(feed.futures)+"\nالبث الاحتياطي: REST؛ تُمنع الصفقات بسعر قديم.\n"+(storeFault?"خطأ في تخزين المحفظة":"تخزين المحفظة جاهز"));
+        if(diagnostics!=null)diagnostics.setText(feedLine(feed.spot)+feedLine(feed.futures)+"\n"+latencyLine(feed.spot)+"\n"+latencyLine(feed.futures)+"\n"+(storeFault?"خطأ في تخزين المحفظة":"تخزين المحفظة جاهز"));
+        if(pulseSpotView!=null)pulseSpotView.setText(pulseLine(spotPulse));if(pulseFuturesView!=null)pulseFuturesView.setText(pulseLine(futuresPulse));
+        if(feedMetrics!=null)feedMetrics.setText(latencyLine(feed.spot)+"\n\n"+latencyLine(feed.futures)+"\nفرق توقيت الحدث تقريب يعتمد على ساعة الجهاز؛ وحمولة REST ليست استهلاك الشبكة الفعلي.");
+        refreshJournal();
         if(adapter!=null)updateList(false);
         if(analysisSummary!=null&&SystemClock.elapsedRealtime()-lastAnalysisRefresh>=3000){lastAnalysisRefresh=SystemClock.elapsedRealtime();refreshScanner();}
         if(selectedPrice!=null){
             MarketFeed.Quote q=feed.quote(selected);
             selectedPrice.setText(q==null?"—":price(q.price)+" USDT");
-            priceSource.setText(q==null?"بانتظار السعر":(q.fresh()?"حديث":"قديم")+" • "+(q.stream?"بث":"REST")+" • "+stamp(q.event));
+            priceSource.setText(q==null?"بانتظار السعر":(q.fresh()?"حديث":q.sourceAge() < -MarketIntelligence.CLOCK_TOLERANCE?"توقيت غير متوافق":"قديم")+" • "+(q.stream?"بث":"REST")+" • "+stamp(q.event)+" | آخر استقبال "+Math.max(0,q.receivedAge()/1000)+"ث");
             Indicators i=feed.analysis(selected,frame);
-            multiFrame.setText("5m: "+frameStatus("5m")+"  |  15m: "+frameStatus("15m")+"  |  1h: "+frameStatus("1h"));
+            MarketIntelligence.Decision d=decision(selected);MarketIntelligence.Candidate k=d.candidate;
+            multiFrame.setText("5m: "+frameStatus("5m")+"  |  15m: "+frameStatus("15m")+"  |  1h: "+frameStatus("1h")+" • توافق "+d.aligned+"/3");
+            decisionInfo.setText("قرار آلي 15د: "+d.status.label+"\n"+d.reason);decisionInfo.setTextColor(d.status==MarketIntelligence.Status.READY?GREEN:d.status==MarketIntelligence.Status.BLOCKED?RED:GOLD);
+            riskInfo.setText("قوة التوافق الفني "+(k.strength<0?"—":k.strength+"/100")+" • مخاطر فنية "+(k.risk<0?"—":k.risk+"/100")+" ("+k.riskLabel()+")\n"+(k.risk<0?"":k.riskReasons+"\nATR% "+money(k.volatility)+" • ابتعاد "+money(k.drift)+" ATR • حجم 24س "+money(k.volume)+" USDT"));
             if(i==null){
                 signalTitle.setText("بانتظار بيانات "+frame);signalTitle.setTextColor(MUTED);
                 metrics.setText("تُحسب المؤشرات بعد توفر 60 شمعة مغلقة متصلة على الأقل.");
                 signalReasons.setText("");scenario.setText("");
             }else{
-                SmartSignal result=SmartSignal.evaluate(i);boolean current=i.fresh(System.currentTimeMillis()),usable=current&&q!=null&&q.fresh();
-                signalTitle.setText(usable?result.label()+" • توافق "+result.score+"/100":"تحليل سابق • غير قابل للتنفيذ");
+                SmartSignal result=SmartSignal.evaluate(i);boolean current=MarketIntelligence.current(i,System.currentTimeMillis()),usable=current&&q!=null&&q.fresh();
+                signalTitle.setText(usable?frame+" • "+result.label()+" • توافق "+result.score+"/100":"تحليل سابق • غير قابل للتنفيذ");
                 signalTitle.setTextColor(!usable||result.direction==0?MUTED:result.direction>0?GREEN:RED);
-                metrics.setText("آخر شمعة مغلقة: "+stamp(i.candle+i.period)+" • "+frame+"\nRSI "+money(i.rsi)+"  |  ATR "+price(i.atr)+"  |  ADX "+money(i.adx)+"\nEMA9 "+price(i.ema9)+"  |  EMA21 "+price(i.ema21)+"\nEMA50 "+price(i.slow)+"  |  EMA200 "+price(i.ema200)+"\nMACD "+price(i.macd)+" / "+price(i.signal)+"\nالحجم / متوسط 20: "+money(i.volumeRatio)+"×\nالدعم "+price(i.support)+"  |  المقاومة "+price(i.resistance)+"\nBollinger "+price(i.bollLow)+" — "+price(i.bollHigh)+"\nVWAP 20 "+price(i.vwap));
+                metrics.setText("آخر شمعة مغلقة: "+stamp(i.candle+i.period)+" • "+frame+" • "+i.sampleCount+" شمعة"+"\nRSI "+money(i.rsi)+"  |  ATR "+price(i.atr)+"  |  ADX "+money(i.adx)+"\nEMA9 "+price(i.ema9)+"  |  EMA21 "+price(i.ema21)+"\nEMA50 "+price(i.slow)+"  |  EMA200 "+price(i.ema200)+"\nMACD "+price(i.macd)+" / "+price(i.signal)+"\nالحجم / متوسط 20: "+money(i.volumeRatio)+"×\nالدعم "+price(i.support)+"  |  المقاومة "+price(i.resistance)+"\nBollinger "+price(i.bollLow)+" — "+price(i.bollHigh)+"\nVWAP 20 "+price(i.vwap));
                 signalReasons.setText("أسباب التقييم (نقاط اتجاهية):\n"+result.explanation+"\nتنبيه: "+result.caution);
-                int dir=SmartSignal.agreement(feed.analysis(selected,"5m"),feed.analysis(selected),feed.analysis(selected,"1h"),System.currentTimeMillis());
+                int dir=d.direction();
                 Indicators core=feed.analysis(selected);
                 if(usable&&dir!=0&&core!=null&&PaperEngine.positive(core.atr)&&!(dir<0&&selected.startsWith("SPOT:"))){
                     double distance=Math.max(q.price*.005,2*core.atr);
                     double stop=q.price-dir*distance,target=q.price+dir*2*distance;
                     scenario.setText(stop>0&&target>0?"سيناريو محاكاة متعدد الأطر ("+(dir>0?"Long":"Short")+")\nدخول افتراضي "+price(q.price)+"\nوقف "+price(stop)+" • هدف "+price(target):"لا سيناريو صالح");
-                }else scenario.setText("المحاكاة الآلية: انتظار توافق 5m / 15m / 1h وسعر حديث.");
+                }else scenario.setText("لا يوجد فتح آلي: "+d.reason);
             }
             chart.invalidate();
         }
@@ -335,34 +419,31 @@ public class TradingActivity extends Activity {
     private String stamp(long time){return time>0?new SimpleDateFormat("HH:mm:ss",Locale.US).format(new Date(time)):"—";}
     private String frameStatus(String f){
         Indicators v=feed.analysis(selected,f);
-        if(v==null||!v.fresh(System.currentTimeMillis()))return "—";
+        if(!MarketIntelligence.current(v,System.currentTimeMillis()))return "—";
         SmartSignal x=SmartSignal.evaluate(v);return x.label()+" "+x.score;
     }
     private void refreshScanner(){
-        int total=0,analyzed=0,usable=0,bull=0,bear=0,neutral=0,pending=0,insufficient=0,old=0,errors=0;
-        ArrayList<String> ranked=new ArrayList<>(); HashMap<String,SmartSignal> scores=new HashMap<>(); HashMap<String,Double> volumes=new HashMap<>();
+        int total=0,analyzed=0,usable=0,pending=0,insufficient=0,old=0,errors=0;
+        ArrayList<String> ranked=new ArrayList<>();HashMap<String,MarketIntelligence.Candidate> scores=new HashMap<>();
         long now=System.currentTimeMillis();
         for(String m:Arrays.asList("SPOT","FUTURES"))for(MarketFeed.Quote q:feed.available(m)){
             total++;Indicators i=feed.analysis(q.key);
             if(i==null){String status=feed.scanStatus(q.key);if(status.equals("INSUFFICIENT"))insufficient++;else if(status.equals("ERROR"))errors++;else pending++;continue;}
-            if(!i.fresh(now)){old++;continue;}
-            analyzed++;
-            if(!q.fresh())continue;
-            usable++;SmartSignal v=SmartSignal.evaluate(i);
-            if(v.direction>0)bull++;else if(v.direction<0)bear++;else neutral++;
-            if(v.qualifies()&&!(v.direction<0&&m.equals("SPOT"))){ranked.add(q.key);scores.put(q.key,v);volumes.put(q.key,Double.isFinite(q.volume)?q.volume:0);}
+            if(!MarketIntelligence.current(i,now)){old++;continue;}analyzed++;
+            if(!q.fresh())continue;usable++;
+            MarketIntelligence.Candidate c=candidate(q.key,q,now);
+            if(c.watchable()){ranked.add(q.key);scores.put(q.key,c);}
         }
-        String mood=usable==0?"بانتظار بيانات":bull>bear&&bull>neutral?"ميل صاعد":bear>bull&&bear>neutral?"ميل هابط":"مختلط / انتظار";
-        analysisSummary.setText((feed.scanEnabled?"المسح التدريجي يعمل":"المسح متوقف")+"\nاتجاه العينة: "+mood+"\nتحليل حديث "+analyzed+" / "+total+" • سعر وتحليل حديثان "+usable+
-            "\nصاعد "+bull+"  |  هابط "+bear+"  |  انتظار "+neutral+"\nبانتظار "+pending+"  |  غير كافٍ "+insufficient+"  |  تحليل قديم "+old+"  |  أخطاء "+errors);
-        ranked.sort((a,b)->{int n=Integer.compare(scores.get(b).score,scores.get(a).score);if(n!=0)return n;return Double.compare(volumes.get(b),volumes.get(a));});
+        analysisSummary.setText((feed.scanEnabled?"المسح التدريجي يعمل":"المسح متوقف")+"\nSpot: "+(spotPulse==null?"—":spotPulse.regime.label)+" | Futures: "+(futuresPulse==null?"—":futuresPulse.regime.label)+
+            "\nتحليل حديث "+analyzed+" / "+total+" • سعر وتحليل حديثان "+usable+"\nمرشحات 15د "+ranked.size()+" • بانتظار "+pending+" | ناقص "+insufficient+" | قديم "+old+" | أخطاء "+errors);
+        ranked.sort((a,b)->{int n=Double.compare(scores.get(b).rank(),scores.get(a).rank());return n!=0?n:a.compareTo(b);});
         for(int i=0;i<topRows.size();i++){
             TextView t=topRows.get(i);
             if(i<ranked.size()){
-                String k=ranked.get(i);SmartSignal v=scores.get(k);MarketFeed.Quote q=feed.quote(k);
-                t.setVisibility(View.VISIBLE);t.setTag(k);t.setText(sym(k)+" • "+marketName(k)+"\n"+v.label()+" "+v.score+"/100  |  "+price(q==null?Double.NaN:q.price));
-                t.setTextColor(v.direction>0?GREEN:RED);
-            }else if(i==0&&ranked.isEmpty()){t.setVisibility(View.VISIBLE);t.setTag(null);t.setText("لا توجد إشارات مستوفية للشروط حالياً");t.setTextColor(MUTED);}
+                String key=ranked.get(i);MarketIntelligence.Candidate c=scores.get(key);MarketFeed.Quote q=feed.quote(key);
+                t.setVisibility(View.VISIBLE);t.setTag(key);t.setText(sym(key)+" • "+marketName(key)+"\n"+c.strengthLabel()+" "+c.strength+"/100 | مخاطر "+c.risk+"/100 | "+price(q==null?Double.NaN:q.price));
+                t.setTextColor(c.direction>0?GREEN:RED);
+            }else if(i==0&&ranked.isEmpty()){t.setVisibility(View.VISIBLE);t.setTag(null);t.setText("لا توجد مرشحات حديثة مستوفية للشروط");t.setTextColor(MUTED);}
             else {t.setVisibility(View.GONE);t.setTag(null);}
         }
     }
