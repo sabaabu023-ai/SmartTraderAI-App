@@ -25,7 +25,7 @@ public class SmokeTest {
   Intent i=new Intent(InstrumentationRegistry.getInstrumentation().getTargetContext(),MainActivity.class);
   i.putExtra("smoke_fixture",true);
   try(ActivityScenario<MainActivity> s=ActivityScenario.launch(i)){
-   s.onActivity(a->{assertNotNull(find(a.getWindow().getDecorView(),"اختبار • بيانات اصطناعية"));click(a,"الأسواق");click(a,"التداول");assertNotNull(find(a.getWindow().getDecorView(),"شراء Spot ورقي"));click(a,"شراء Spot ورقي");assertNotNull(find(a.getWindow().getDecorView(),"تم فتح صفقة ورقية"));click(a,"الصفقات");assertNotNull(find(a.getWindow().getDecorView(),"الصفقات المفتوحة (1)"));click(a,"إغلاق ورقي");assertNotNull(find(a.getWindow().getDecorView(),"السجل (1)"));click(a,"الإعدادات");assertNotNull(find(a.getWindow().getDecorView(),"إعادة الاتصال"));click(a,"الرئيسية");});
+   s.onActivity(a->{assertNotNull(find(a.getWindow().getDecorView(),"اختبار • بيانات اصطناعية"));click(a,"الأسواق");click(a,"التحليل");assertNotNull(find(a.getWindow().getDecorView(),"نتيجة التحليل الفني"));click(a,"5m");assertNotNull(find(a.getWindow().getDecorView(),"5m"));click(a,"15m");assertNotNull(find(a.getWindow().getDecorView(),"شراء Spot ورقي"));click(a,"شراء Spot ورقي");assertNotNull(find(a.getWindow().getDecorView(),"تم فتح صفقة ورقية"));click(a,"الصفقات");assertNotNull(find(a.getWindow().getDecorView(),"الصفقات المفتوحة (1)"));click(a,"إغلاق ورقي");assertNotNull(find(a.getWindow().getDecorView(),"السجل (1)"));click(a,"الإعدادات");assertNotNull(find(a.getWindow().getDecorView(),"إعادة الاتصال"));click(a,"الرئيسية");});
    s.recreate();s.onActivity(a->{click(a,"الصفقات");assertNotNull(find(a.getWindow().getDecorView(),"السجل (1)"));});
   }
  }
