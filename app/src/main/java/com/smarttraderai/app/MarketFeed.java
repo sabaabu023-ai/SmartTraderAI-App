@@ -44,7 +44,7 @@ final class MarketFeed {
     private final ScheduledExecutorService scanner=Executors.newScheduledThreadPool(4);
     private final ConcurrentHashMap<String,Indicators> primary=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,List<Indicators.Candle>> scanWindows=new ConcurrentHashMap<>();
-    volatile boolean scanEnabled=true,eco=false;
+    volatile boolean scanEnabled=true,eco=false,historicalBusy=false;
     private final ConcurrentHashMap<String,Quote> quotes=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,Bars> history=new ConcurrentHashMap<>();
     final State spot=new State(SPOT), futures=new State(FUTURES);
@@ -69,6 +69,7 @@ final class MarketFeed {
     long scanAge(String k){long a=stateForKey(k).planner.last(k);return a<0?-1:SystemClock.elapsedRealtime()-a;}
     String scanState(State s){
         if(!scanEnabled)return "متوقف مؤقتاً";
+        if(historicalBusy)return "توقف مؤقت: المختبر التاريخي";
         if(s.symbols.isEmpty())return "بانتظار قائمة الأزواج";
         long now=SystemClock.elapsedRealtime(),delay=Math.max(s.blockedUntil,s.scanPauseUntil)-now;
         if(delay>0)return "إعادة المحاولة خلال "+((delay+999)/1000)+" ث";
@@ -90,11 +91,22 @@ final class MarketFeed {
         if(SPOT.equals(s.market))return s.attempt%2==1?"wss://data-stream.binance.vision/ws/!miniTicker@arr":"wss://stream.binance.com:443/ws/!miniTicker@arr";
         return "wss://fstream.binance.com/market/ws/!ticker@arr";
     }
-    private String get(String url)throws IOException {
+    static final class HistoryControl implements BacktestHistory.Check {
+        private volatile boolean cancelled;private Call call;
+        synchronized void attach(Call c)throws IOException{if(cancelled){c.cancel();throw new IOException("تم إلغاء الاختبار");}call=c;}
+        synchronized void detach(Call c){if(call==c)call=null;}
+        synchronized void cancel(){cancelled=true;if(call!=null)call.cancel();}
+        public void check()throws IOException{if(cancelled||Thread.currentThread().isInterrupted())throw new IOException("تم إلغاء الاختبار");}
+    }
+    private String get(String url)throws IOException {return get(url,null);}
+    private String get(String url,HistoryControl history)throws IOException {
         State s=url.startsWith("https://fapi.binance.com")?futures:spot;
         if(SystemClock.elapsedRealtime()<s.blockedUntil)throw new IOException("انتظار حد الطلبات");
+        if(history!=null)history.check();
         s.requests.incrementAndGet();
-        try(Response r=rest.newCall(new Request.Builder().url(url).build()).execute()){
+        Call call=rest.newCall(new Request.Builder().url(url).build());
+        if(history!=null)history.attach(call);
+        try(Response r=call.execute()){
             if(r.code()==429||r.code()==418||r.code()==451||r.code()==403){
                 long delay=r.code()==418?900000:r.code()==429?120000:300000;
                 try{delay=Math.max(delay,Long.parseLong(r.header("Retry-After","0"))*1000);}catch(Exception ignored){}
@@ -102,7 +114,33 @@ final class MarketFeed {
             }
             if(!r.isSuccessful()||r.body()==null)throw new IOException("HTTP "+r.code());
             String body=r.body().string();s.bodyBytes.addAndGet(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);return body;
-        }catch(IOException e){s.errors.incrementAndGet();throw e;}
+        }catch(IOException e){s.errors.incrementAndGet();throw e;}finally{if(history!=null)history.detach(call);}
+    }
+    BacktestHistory.Data historical(BacktestHistory.Spec spec,BacktestHistory.Progress progress,HistoryControl control)throws Exception{
+        State state=stateForKey(spec.key);
+        return BacktestHistory.load(spec,new BacktestHistory.Source(){
+            public long serverTime()throws Exception{
+                control.check();return fixture?System.currentTimeMillis():new JSONObject(get(base(state)+"/time",control)).getLong("serverTime");
+            }
+            public List<Indicators.Candle> page(long start,int count,long period)throws Exception{
+                control.check();
+                if(fixture)return BacktestHistory.synthetic(start,count,period);
+                if(!active)throw new IOException("افتح التطبيق أثناء الاختبار.");
+                // Bounded sequential page; even while scanner is paused, honor shared exchange cooldowns.
+                Thread.sleep(450);control.check();
+                long end=start+count*period-1;
+                String symbol=java.net.URLEncoder.encode(spec.key.substring(spec.key.indexOf(':')+1),"UTF-8");
+                String url=base(state)+"/klines?symbol="+symbol+"&interval="+spec.frame+"&startTime="+start+"&endTime="+end+"&limit="+count;
+                JSONArray rows=new JSONArray(get(url,control));
+                ArrayList<Indicators.Candle> out=new ArrayList<>();
+                for(int i=0;i<rows.length();i++){
+                    JSONArray a=rows.getJSONArray(i);long t=a.getLong(0);
+                    if(a.getLong(6)!=t+period-1)throw new IOException("وقت إغلاق شمعة غير مطابق.");
+                    out.add(new Indicators.Candle(t,a.getDouble(1),a.getDouble(2),a.getDouble(3),a.getDouble(4),a.getDouble(5)));
+                }
+                return out;
+            }
+        },progress,control);
     }
     synchronized void start(){
         if(active)return;
@@ -248,7 +286,7 @@ final class MarketFeed {
         try{scan(s,g);}catch(RuntimeException e){if(valid(g)){s.scanError="جدولة المسح: "+e.getMessage();s.scanPauseUntil=SystemClock.elapsedRealtime()+5000;}}
     }
     private void scan(State s,int g){
-        if(!valid(g)||!scanEnabled||s.symbols.isEmpty())return;
+        if(!valid(g)||!scanEnabled||historicalBusy||s.symbols.isEmpty())return;
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
         if(now<s.blockedUntil||now<s.scanPauseUntil||!s.planner.canReserve(now,eco))return;
         ArrayList<ScanPlanner.Choice> choices=new ArrayList<>();
@@ -258,21 +296,21 @@ final class MarketFeed {
         }
         ScanPlanner.Claim job;
         synchronized(s){
-            if(!valid(g)||!scanEnabled||SystemClock.elapsedRealtime()<Math.max(s.blockedUntil,s.scanPauseUntil))return;
+            if(!valid(g)||!scanEnabled||historicalBusy||SystemClock.elapsedRealtime()<Math.max(s.blockedUntil,s.scanPauseUntil))return;
             job=s.planner.reserve(choices,SystemClock.elapsedRealtime(),eco);
         }
         if(job==null)return;
         String key=job.key;long started=SystemClock.elapsedRealtime();
         ScanPlanner.Result result=ScanPlanner.Result.WAITING;
         try{
-            if(!valid(g)||!scanEnabled)return;
+            if(!valid(g)||!scanEnabled||historicalBusy)return;
             List<Indicators.Candle> prior=scanWindows.get(key),candles=null;
             if(ScanWindow.canRefresh(prior,wall,Indicators.INTERVAL)){
                 s.scanDelta.incrementAndGet();
                 candles=ScanWindow.merge(prior,fetchCandles(key,"15m",ScanWindow.DELTA),System.currentTimeMillis(),Indicators.INTERVAL);
             }
             if(candles==null){
-                if(!valid(g)||!scanEnabled)return;
+                if(!valid(g)||!scanEnabled||historicalBusy)return;
                 s.scanFull.incrementAndGet();
                 candles=ScanWindow.merge(null,fetchCandles(key,"15m",ScanWindow.LIMIT),System.currentTimeMillis(),Indicators.INTERVAL);
             }
@@ -304,7 +342,7 @@ final class MarketFeed {
     }
     void requestBars(String key){requestBars(key,"15m");}
     synchronized void requestBars(String key,String frame){
-        if(!active||chartBusy||!listed(key))return;
+        if(!active||historicalBusy||chartBusy||!listed(key))return;
         String id=key+"|"+frame;
         long now=SystemClock.elapsedRealtime();
         Bars b=history.get(id);
