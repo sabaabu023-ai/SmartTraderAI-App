@@ -21,7 +21,15 @@ final class LedgerStore {
         }
         JSONObject a=o.optJSONObject("lastEntry");
         if(a!=null){java.util.Iterator<String> keys=a.keys();while(keys.hasNext()){String key=keys.next();e.lastEntryCandle.put(key,a.getLong(key));}}
-        if(e.cash<0||e.positions.size()>PaperEngine.MAX_POSITIONS)throw new JSONException("Invalid ledger");
+        if(!Double.isFinite(e.cash)||e.cash<0||!Double.isFinite(e.realized)||!Double.isFinite(e.fees)||e.fees<0||e.positions.size()>PaperEngine.MAX_POSITIONS)throw new JSONException("Invalid ledger");
+        double entryFees=0;
+        for(PaperEngine.Position pos:e.positions.values()){
+            if(!PaperEngine.positive(pos.entry)||!PaperEngine.positive(pos.quantity)||!PaperEngine.positive(pos.margin)||!PaperEngine.positive(pos.stop)||!PaperEngine.positive(pos.target)||!Double.isFinite(pos.entryFee)||pos.entryFee<0||pos.shortSide&&pos.key.startsWith("SPOT:"))throw new JSONException("Invalid position");
+            if(Math.abs(pos.quantity*pos.entry-pos.margin)>1e-6*Math.max(1,pos.margin)||Math.abs(pos.entryFee-pos.margin*PaperEngine.FEE)>1e-6*Math.max(1,pos.margin))throw new JSONException("Invalid position accounting");
+            entryFees+=pos.entryFee;
+        }
+        double expected=PaperEngine.INITIAL+e.realized-entryFees;
+        if(Math.abs(e.cash+e.locked()-expected)>1e-6*Math.max(1,Math.abs(expected)))throw new JSONException("Ledger does not reconcile");
         return e;
     }
     static boolean save(SharedPreferences prefs,PaperEngine e){

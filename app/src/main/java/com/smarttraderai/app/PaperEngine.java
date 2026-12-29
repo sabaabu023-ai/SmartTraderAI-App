@@ -75,12 +75,29 @@ public final class PaperEngine {
         return null;
     }
     double locked(){ double x=0; for(Position p:positions.values()) x+=p.margin; return x; }
-    double equity(Map<String,Double> prices){
-        double x=cash;
-        for(Position p:positions.values()){
-            double price=prices.getOrDefault(p.key,p.entry);
-            x+=Math.max(0,p.margin+p.gross(price)-price*p.quantity*FEE);
+    /** A single valuation snapshot. The caller passes only fresh quotes. Missing marks use entry
+     * price as a provisional value and are exposed explicitly, never used for new fills. */
+    static final class Valuation {
+        final double cash,locked,markedGross,estimatedExitFee,openEntryFees,equity,adjustment;
+        final int missing,positions;
+        Valuation(double cash,double locked,double markedGross,double estimatedExitFee,double openEntryFees,int missing,int positions){
+            this.cash=cash;this.locked=locked;this.markedGross=markedGross;this.estimatedExitFee=estimatedExitFee;this.openEntryFees=openEntryFees;
+            adjustment=markedGross-estimatedExitFee;equity=cash+locked+adjustment;this.missing=missing;this.positions=positions;
         }
-        return x;
+        boolean complete(){return missing==0;}
     }
+    Valuation valuation(Map<String,Double> prices){
+        double locked=0,gross=0,exit=0,entries=0;int missing=0;
+        for(Position p:positions.values()){
+            Double observed=prices.get(p.key);
+            double mark;
+            if(observed==null||!positive(observed)){mark=p.entry;missing++;}
+            else mark=observed;
+            locked+=p.margin;entries+=p.entryFee;
+            double value=Math.max(0,p.margin+p.gross(mark));
+            gross+=value-p.margin;exit+=Math.min(mark*p.quantity*FEE,value);
+        }
+        return new Valuation(cash,locked,gross,exit,entries,missing,positions.size());
+    }
+    double equity(Map<String,Double> prices){return valuation(prices).equity;}
 }
