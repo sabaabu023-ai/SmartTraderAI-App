@@ -1,12 +1,12 @@
-name: SmartTraderAI V4.3 Stability - Build and Test
+name: SmartTraderAI V4.3.1 Engine Repair - Build and Test
 on:
   workflow_dispatch:
   push:
-    branches: [smarttrader-v43]
+    branches: [smarttrader-v431-engine-repair]
 permissions:
   contents: read
 concurrency:
-  group: smarttrader-v43-${{ github.ref }}
+  group: smarttrader-v431-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
@@ -47,7 +47,7 @@ jobs:
       - name: Upload beta APK
         uses: actions/upload-artifact@v6
         with:
-          name: SmartTraderAI-V4.3-PRO-APK
+          name: SmartTraderAI-V4.3.1-PRO-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -95,6 +95,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: V4.3-Android-test-reports
+          name: V4.3.1-Android-test-reports
           path: app/build/reports/androidTests/
           if-no-files-found: ignore
