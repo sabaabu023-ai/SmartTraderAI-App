@@ -47,7 +47,7 @@ public class TradingActivity extends Activity {
         });
         LinearLayout header=row();ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.ic_logo);
         header.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));
-        LinearLayout brand=column();brand.addView(label("Smart Trader AI",20,GOLD,true));brand.addView(label("V4.3 PRO  •  محاكاة فقط",11,MUTED,false));
+        LinearLayout brand=column();brand.addView(label("Smart Trader AI",20,GOLD,true));brand.addView(label("V4.3.1 PRO  •  محاكاة فقط",11,MUTED,false));
         header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         connectivity=label("جاري الاتصال",11,MUTED,true);header.addView(connectivity);
         root.addView(header);
@@ -227,14 +227,14 @@ public class TradingActivity extends Activity {
         PaperEngine.Valuation value=walletValue();
         if(!value.complete()){manualReject("انتظر أسعاراً حديثة لجميع المراكز المفتوحة");return;}
         String err=ledger.open(selected,shortSide,q.price,n,Math.max(q.price*.005,2*v.atr),value.equity,0,System.currentTimeMillis());
-        if(err==null){save();recordEvent(selected,"فتح يدوي ورقي",shortSide?"Short بإرادة المستخدم":"Long بإرادة المستخدم");note("تم فتح صفقة ورقية");}else manualReject(err);
+        if(err==null){save();if(!storeFault){PaperEngine.Position p=ledger.positions.get(selected);recordEvent(selected,"فتح يدوي ورقي",(shortSide?"Short بإرادة المستخدم":"Long بإرادة المستخدم")+" • سعر تنفيذ "+price(p.entry));note("تم فتح صفقة ورقية");}}else manualReject(err);
         refresh();
     }
     private void closeManual(String key){
         if(storeFault){note("تعذر حفظ المحفظة");return;}
         MarketFeed.Quote q=feed.quote(key);if(q==null||!q.fresh()){note("السعر غير حديث");return;}
         PaperEngine.Trade closed=ledger.close(key,q.price,"إغلاق يدوي",System.currentTimeMillis());if(closed==null){note("لا توجد صفقة مفتوحة");return;}
-        save();recordEvent(key,"إغلاق يدوي ورقي","صافي "+money(closed.net)+" USDT");note("أغلقت الصفقة الورقية");if(tab==3)show(3);else refresh();
+        save();if(!storeFault){recordEvent(key,"إغلاق يدوي ورقي","سعر تنفيذ "+price(closed.exit)+" • صافي "+money(closed.net)+" USDT");note("أغلقت الصفقة الورقية");}if(tab==3)show(3);else refresh();
     }
     private void positions(){
         LinearLayout c=scroll();LinearLayout stats=card(c);add(stats,label("الأداء • آخر 250 صفقة محفوظة",16,GOLD,true),0);
@@ -261,9 +261,10 @@ public class TradingActivity extends Activity {
             if(auto){auto=false;recordEvent("—","إيقاف الآلي","أوقف المستخدم الفتح التلقائي؛ المراكز الورقية المفتوحة تبقى تحت المراقبة.");refresh();return;}
             if(storeFault){note("تعذر حفظ المحفظة");return;}
             if(!feed.scanEnabled){note("استأنف ماسح السوق أولاً");return;}
+            String blocked=ledger.riskBlock(System.currentTimeMillis());if(blocked!=null){note(blocked);return;}
             new AlertDialog.Builder(this).setTitle("تشغيل ورقي فقط؟").setMessage("تُراقب أفضل ثلاثة مرشحات في كل سوق والزوج المختار. يتطلب الفتح الآلي توافق الأطر الثلاثة، ودرجة 80 على 15د، وبيانات حديثة وحالة سوق متوافقة ومؤشر مخاطر ضمن الحدود. يتوقف عند مغادرة التطبيق.").setNegativeButton("إلغاء",null).setPositiveButton("تشغيل ورقي",(d,w)->{auto=running;if(auto)recordEvent("—","تشغيل الآلي","تم تفعيل المحاكاة الورقية بشرط تحقق قواعد المحرك.");refresh();}).show();
         }),7);
-        add(a,label("حد أقصى 5 صفقات • 10% من قيمة المحفظة للصفقة • مخاطرة تقديرية حتى 1% لكل صفقة • رسوم افتراضية 0.1% لكل جانب • لا توجد رافعة إضافية.",12,MUTED,false),7);
+        add(a,label("حد أقصى 5 صفقات • 10% من قيمة المحفظة للصفقة • مخاطرة تقديرية حتى 1% لكل صفقة • رسوم افتراضية 0.1% وانزلاق معاكس 0.05% لكل تنفيذ • لا توجد رافعة إضافية. حد خسارة محققة 20 USDT يومياً و50 أسبوعياً (UTC).",12,MUTED,false),7);
         add(a,button("سجل القرارات",()->show(6)),7);
         heading(c,"ماسح السوق");
         LinearLayout scanner=card(c);
@@ -276,7 +277,7 @@ public class TradingActivity extends Activity {
         heading(c,"محفظة الاختبار");
         LinearLayout w=card(c);add(w,label(storeFault?"تعذر قراءة أو حفظ السجل. المعاملات معطلة حتى إعادة ضبطه.":"رصيد اختبار V4.3 مستقل، يبدأ بـ 1000 USDT.",13,MUTED,false),0);
         add(w,button("إعادة ضبط المحفظة",()->new AlertDialog.Builder(this).setTitle("حذف السجل التجريبي؟").setMessage("سيتم حذف صفقات V4.3 وسجل القرارات وإعادة الرصيد الافتراضي إلى 1000 USDT.").setNegativeButton("إلغاء",null).setPositiveButton("إعادة ضبط",(dia,which)->{auto=false;ledger=new PaperEngine();journal=new DecisionJournal();JournalStore.save(prefs,journal);storeFault=false;save();show(4);}).show()),8);
-        add(c,label("محاكاة تعليمية فقط. لا توجد مفاتيح API أو أوامر حقيقية. الفجوات والانقطاع والتمويل والانزلاق السعري غير ممثلة بالكامل.",12,MUTED,false),12);
+        add(c,label("محاكاة تعليمية فقط. لا توجد مفاتيح API أو أوامر حقيقية. الانزلاق ثابت تقديري؛ الفجوات والانقطاع والتمويل وعمق السوق غير ممثلة بالكامل.",12,MUTED,false),12);
     }
     private void pulsePage(){
         LinearLayout c=scroll();heading(c,"نبض السوق");
@@ -373,8 +374,9 @@ public class TradingActivity extends Activity {
             for(PaperEngine.Position p:new ArrayList<>(ledger.positions.values())){
                 MarketFeed.Quote q=feed.quote(p.key);if(q==null||!q.fresh())continue;
                 String reason=ledger.exitReason(p,q.price);
-                if(reason!=null){PaperEngine.Trade t=ledger.close(p.key,q.price,reason,System.currentTimeMillis());if(t!=null){recordEvent(p.key,"إغلاق آلي ورقي",reason+" • "+money(t.net)+" USDT");changed=true;}}
+                if(reason!=null){PaperEngine.Trade t=ledger.close(p.key,q.price,reason,System.currentTimeMillis());if(t!=null){recordEvent(p.key,"إغلاق آلي ورقي",reason+" • سعر تنفيذ "+price(t.exit)+" • "+money(t.net)+" USDT");changed=true;}}
             }
+            if(auto){String blocked=ledger.riskBlock(System.currentTimeMillis());if(blocked!=null){auto=false;recordEvent("—","إيقاف الآلي",blocked);}}
             if(auto&&feed.scanEnabled){
                 List<String> keys=watch();
                 if(!keys.isEmpty()){
@@ -396,7 +398,7 @@ public class TradingActivity extends Activity {
                         if(ledger.lastEntryCandle.getOrDefault(key,-1L)>=v.candle)continue;
                         PaperEngine.Valuation value=walletValue();
                         String err=!value.complete()?"تقييم بعض المراكز غير حديث":ledger.open(key,dir<0,q.price,25,Math.max(q.price*.005,v.atr*2),value.equity,v.candle,System.currentTimeMillis());
-                        if(err==null){journalChanged|=journal.observe(key,d,System.currentTimeMillis());changed=true;recordEvent(key,"فتح آلي ورقي",d.reason);}
+                        if(err==null){journalChanged|=journal.observe(key,d,System.currentTimeMillis());changed=true;save();if(!storeFault)recordEvent(key,"فتح آلي ورقي",d.reason+" • سعر تنفيذ "+price(ledger.positions.get(key).entry));}
                         else journalChanged|=journal.observe(key,new MarketIntelligence.Decision(MarketIntelligence.Status.BLOCKED,d.candidate,d.aligned,"ضوابط المحفظة: "+err),System.currentTimeMillis());
                     }
                 }
@@ -410,18 +412,18 @@ public class TradingActivity extends Activity {
     private void refresh(){
         ensurePulse(false);
         String a=feed.spot.status(),b=feed.futures.status();
-        connectivity.setText(a.equals("بث مباشر")&&b.equals("بث مباشر")?"● مباشر":a.equals("غير متصل")&&b.equals("غير متصل")?"● انتظار":"● جزئي / REST");connectivity.setTextColor(a.equals("غير متصل")&&b.equals("غير متصل")?MUTED:GREEN);
+        connectivity.setText(a.equals("بث مباشر")&&b.equals("بث مباشر")?"● بيانات مباشرة":a.equals("غير متصل")&&b.equals("غير متصل")?"● انتظار":"● جزئي / REST");connectivity.setTextColor(a.equals("غير متصل")&&b.equals("غير متصل")?MUTED:GREEN);
         if(equity!=null){
             PaperEngine.Valuation v=walletValue();
             equity.setText(money(v.equity)+" USDT");cash.setText("متاح "+money(v.cash)+"  |  محجوز "+money(v.locked));
-            walletBreakdown.setText("أثر تقييم المراكز "+signedMoney(v.adjustment)+" USDT\nتغير القيمة "+signedMoney(v.markedGross)+" • رسوم إغلاق تقديرية "+money(v.estimatedExitFee)+
+            walletBreakdown.setText("أثر تقييم المراكز "+signedMoney(v.adjustment)+" USDT\nتغير القيمة بعد انزلاق الإغلاق "+signedMoney(v.markedGross)+" • رسوم إغلاق تقديرية (بعد الانزلاق) "+money(v.estimatedExitFee)+
                 (v.missing>0?"\nتقدير مؤقت بسعر الدخول: "+v.missing+" من "+v.positions+" مراكز بلا سعر حديث":""));
             walletBreakdown.setTextColor(v.complete()?MUTED:GOLD);
             profit.setText("صافي محقق بعد الرسوم "+signedMoney(ledger.realized)+"\nإجمالي رسوم مدفوعة "+money(ledger.fees));profit.setTextColor(ledger.realized>=0?GREEN:RED);
         }
         if(marketCount!=null&&tab==0)marketCount.setText(feedLine(feed.spot)+feedLine(feed.futures));
         if(summary!=null){MarketFeed.Quote q=feed.quote(selected);summary.setText(sym(selected)+"  •  "+marketName(selected)+"\n"+(q==null?"بانتظار السعر":price(q.price)+" USDT"+(q.fresh()?"":" • قديم")));}
-        if(autoLabel!=null)autoLabel.setText(auto?"الآلي: قيد التشغيل (ورقي)":"الآلي: متوقف");
+        if(autoLabel!=null){String blocked=ledger.riskBlock(System.currentTimeMillis());autoLabel.setText((auto?"الآلي: قيد التشغيل (ورقي)":"الآلي: متوقف")+"\nصافي اليوم "+signedMoney(ledger.dailyNet)+" • الأسبوع "+signedMoney(ledger.weeklyNet)+" USDT"+(blocked==null?"":"\n"+blocked));}
         if(diagnostics!=null)diagnostics.setText(feedLine(feed.spot)+feedLine(feed.futures)+"\n"+latencyLine(feed.spot)+"\n"+latencyLine(feed.futures)+"\n"+(storeFault?"خطأ في تخزين المحفظة":"تخزين المحفظة جاهز"));
         if(pulseSpotView!=null)pulseSpotView.setText(pulseLine(spotPulse));if(pulseFuturesView!=null)pulseFuturesView.setText(pulseLine(futuresPulse));
         if(feedMetrics!=null)feedMetrics.setText(latencyLine(feed.spot)+"\n\n"+latencyLine(feed.futures)+"\nفرق توقيت الحدث تقريب يعتمد على ساعة الجهاز؛ وحمولة REST ليست استهلاك الشبكة الفعلي.");
@@ -461,8 +463,9 @@ public class TradingActivity extends Activity {
                 Indicators core=feed.analysis(selected);
                 if(feed.scanEnabled&&usable&&dir!=0&&core!=null&&PaperEngine.positive(core.atr)&&!(dir<0&&selected.startsWith("SPOT:"))){
                     double distance=Math.max(q.price*.005,2*core.atr);
-                    double stop=q.price-dir*distance,target=q.price+dir*2*distance;
-                    scenario.setText(stop>0&&target>0?"سيناريو محاكاة متعدد الأطر ("+(dir>0?"Long":"Short")+")\nدخول افتراضي "+price(q.price)+"\nوقف "+price(stop)+" • هدف "+price(target):"لا سيناريو صالح");
+                    double fill=PaperEngine.entryFill(q.price,dir<0);
+                    double stop=fill-dir*distance,target=fill+dir*2*distance;
+                    scenario.setText(stop>0&&target>0?"سيناريو محاكاة متعدد الأطر ("+(dir>0?"Long":"Short")+")\nدخول افتراضي "+price(fill)+"\nوقف "+price(stop)+" • هدف "+price(target):"لا سيناريو صالح");
                 }else scenario.setText("لا يوجد فتح آلي: "+(!feed.scanEnabled?"الماسح متوقف":d.reason));
             }
             chart.invalidate();
