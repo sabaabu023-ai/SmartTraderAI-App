@@ -26,6 +26,7 @@ final class MarketFeed {
         final String market; volatile String error=""; volatile long lastStream=0,lastRest=0,connectedAt=0;
         volatile Set<String> symbols=Collections.emptySet(); volatile WebSocket socket;
         volatile long lastDiscovery=0,lastRestAttempt=0,blockedUntil=0,scanPauseUntil=0; volatile String scanError=""; int attempt=0;
+        final ScanPlanner planner=new ScanPlanner(); int scanFailures=0; volatile long lastScanSuccess=0;
         volatile long lastRestDuration=-1,lastStreamLag=-1,lastScanDuration=-1;
         final AtomicLong requests=new AtomicLong(),errors=new AtomicLong(),bodyBytes=new AtomicLong(),scanFull=new AtomicLong(),scanDelta=new AtomicLong();
         State(String market){this.market=market;}
@@ -40,10 +41,8 @@ final class MarketFeed {
     private final OkHttpClient ws=rest.newBuilder().callTimeout(0,TimeUnit.MILLISECONDS).readTimeout(0,TimeUnit.MILLISECONDS).pingInterval(20,TimeUnit.SECONDS).build();
     private final ScheduledExecutorService scheduler=Executors.newScheduledThreadPool(2);
     private final ExecutorService chartIO=Executors.newSingleThreadExecutor();
-    private final ScheduledExecutorService scanner=Executors.newScheduledThreadPool(2);
+    private final ScheduledExecutorService scanner=Executors.newScheduledThreadPool(4);
     private final ConcurrentHashMap<String,Indicators> primary=new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String,Long> scanAttempts=new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String,String> scanStates=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,List<Indicators.Candle>> scanWindows=new ConcurrentHashMap<>();
     volatile boolean scanEnabled=true,eco=false;
     private final ConcurrentHashMap<String,Quote> quotes=new ConcurrentHashMap<>();
@@ -65,9 +64,17 @@ final class MarketFeed {
         return detail==null?core:core==null||detail.candle>core.candle||detail.candle==core.candle&&detail.sampleCount>=core.sampleCount?detail:core;
     }
     Indicators analysis(String k){return analysis(k,"15m");}
-    boolean checked(String k){return scanAttempts.containsKey(k)||primary.containsKey(k);}
-    String scanStatus(String k){return scanStates.getOrDefault(k,"WAITING");}
-    long scanAge(String k){Long a=scanAttempts.get(k);return a==null?-1:SystemClock.elapsedRealtime()-a;}
+    String scanStatus(String k){return stateForKey(k).planner.status(k).name();}
+    private State stateForKey(String key){return state(key.startsWith(SPOT+":")?SPOT:FUTURES);}
+    long scanAge(String k){long a=stateForKey(k).planner.last(k);return a<0?-1:SystemClock.elapsedRealtime()-a;}
+    String scanState(State s){
+        if(!scanEnabled)return "متوقف مؤقتاً";
+        if(s.symbols.isEmpty())return "بانتظار قائمة الأزواج";
+        long now=SystemClock.elapsedRealtime(),delay=Math.max(s.blockedUntil,s.scanPauseUntil)-now;
+        if(delay>0)return "إعادة المحاولة خلال "+((delay+999)/1000)+" ث";
+        if(s.planner.active()>0)return "يحلل الآن • "+s.planner.active();
+        return "يعمل • ينتظر دوره أو الشمعة التالية";
+    }
     
     List<Quote> available(String market){
         ArrayList<Quote> out=new ArrayList<>();
@@ -77,7 +84,7 @@ final class MarketFeed {
         return out;
     }
     boolean listed(String key){return state(key.startsWith(SPOT+":")?SPOT:FUTURES).symbols.contains(key);}
-    Map<String,Double> prices(){Map<String,Double> out=new HashMap<>();for(Quote q:quotes.values())out.put(q.key,q.price);return out;}
+    Map<String,Double> prices(){Map<String,Double> out=new HashMap<>();for(Quote q:quotes.values())if(q.fresh())out.put(q.key,q.price);return out;}
     private String base(State s){return SPOT.equals(s.market)?"https://data-api.binance.vision/api/v3":"https://fapi.binance.com/fapi/v1";}
     private String websocket(State s){
         if(SPOT.equals(s.market))return s.attempt%2==1?"wss://data-stream.binance.vision/ws/!miniTicker@arr":"wss://stream.binance.com:443/ws/!miniTicker@arr";
@@ -91,7 +98,7 @@ final class MarketFeed {
             if(r.code()==429||r.code()==418||r.code()==451||r.code()==403){
                 long delay=r.code()==418?900000:r.code()==429?120000:300000;
                 try{delay=Math.max(delay,Long.parseLong(r.header("Retry-After","0"))*1000);}catch(Exception ignored){}
-                s.blockedUntil=Math.max(s.blockedUntil,SystemClock.elapsedRealtime()+delay);
+                synchronized(s){s.blockedUntil=Math.max(s.blockedUntil,SystemClock.elapsedRealtime()+delay);}
             }
             if(!r.isSuccessful()||r.body()==null)throw new IOException("HTTP "+r.code());
             String body=r.body().string();s.bodyBytes.addAndGet(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);return body;
@@ -100,11 +107,21 @@ final class MarketFeed {
     synchronized void start(){
         if(active)return;
         active=true; final int g=++generation;
-        if(fixture){seed();return;}
+        if(fixture)seed();
         for(State s:Arrays.asList(spot,futures)){
             s.lastStream=0;s.lastRest=0;s.lastRestAttempt=0;s.connectedAt=0;
-            tasks.add(scheduler.scheduleWithFixedDelay(()->tick(s,g),0,4,TimeUnit.SECONDS));
-            tasks.add(scanner.scheduleWithFixedDelay(()->scan(s,g),1000,1200,TimeUnit.MILLISECONDS));
+            if(!fixture)tasks.add(scheduler.scheduleWithFixedDelay(()->safeTick(s,g),0,4,TimeUnit.SECONDS));
+            else{
+                s.lastRest=SystemClock.elapsedRealtime();
+                tasks.add(scheduler.scheduleWithFixedDelay(()->{
+                    if(!valid(g))return;
+                    long now=System.currentTimeMillis(),received=SystemClock.elapsedRealtime();
+                    for(String key:s.symbols)quotes.put(key,new Quote(key,100,2,10000000,now,received,false));
+                    s.lastRest=received;
+                },1,2,TimeUnit.SECONDS));
+            }
+            tasks.add(scanner.scheduleWithFixedDelay(()->safeScan(s,g),300,350,TimeUnit.MILLISECONDS));
+            tasks.add(scanner.scheduleWithFixedDelay(()->safeScan(s,g),750,350,TimeUnit.MILLISECONDS));
         }
     }
     synchronized void stop(){
@@ -112,12 +129,13 @@ final class MarketFeed {
         for(ScheduledFuture<?> t:tasks)t.cancel(true);tasks.clear();
         for(State s:Arrays.asList(spot,futures)){
             WebSocket socket=s.socket;s.socket=null;if(socket!=null)socket.cancel();
-            s.lastStream=0;s.lastRest=0;s.connectedAt=0;
+            s.lastStream=0;s.lastRest=0;s.connectedAt=0;s.planner.cancel();
         }
         quotes.clear();rest.dispatcher().cancelAll();
     }
     void dispose(){stop();scheduler.shutdownNow();scanner.shutdownNow();chartIO.shutdownNow();rest.connectionPool().evictAll();}
     private boolean valid(int g){return active&&g==generation;}
+    private void safeTick(State s,int g){try{tick(s,g);}catch(RuntimeException e){if(valid(g))s.error="الاتصال: "+e.getMessage();}}
     private void tick(State s,int g){
         if(!valid(g))return;
         long now=SystemClock.elapsedRealtime();
@@ -137,8 +155,7 @@ final class MarketFeed {
                 if(symbols.isEmpty())throw new IOException("لا توجد أزواج متاحة");
                 s.symbols=Collections.unmodifiableSet(symbols);s.lastDiscovery=now;
                 primary.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
-                scanAttempts.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
-                scanStates.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
+                s.planner.retain(symbols);
                 scanWindows.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
                 quotes.keySet().removeIf(k->k.startsWith(s.market+":")&&!symbols.contains(k));
             }
@@ -213,6 +230,7 @@ final class MarketFeed {
     }
     private List<Indicators.Candle> fetchCandles(String key,String frame,int limit)throws Exception{
         String[] parts=key.split(":");Indicators.interval(frame);
+        if(fixture)return fixtureCandles(frame,limit);
         JSONArray rows=new JSONArray(get(base(state(parts[0]))+"/klines?symbol="+java.net.URLEncoder.encode(parts[1],"UTF-8")+"&interval="+frame+"&limit="+limit));
         ArrayList<Indicators.Candle> candles=new ArrayList<>();
         for(int i=0;i<rows.length();i++){
@@ -225,55 +243,73 @@ final class MarketFeed {
     private void putPrimary(String key,Indicators value){
         if(value!=null)primary.compute(key,(k,old)->old==null||value.candle>old.candle||value.candle==old.candle&&value.sampleCount>=old.sampleCount?value:old);
     }
+    private void safeScan(State s,int g){
+        // An unexpected runtime error must not permanently cancel the periodic task.
+        try{scan(s,g);}catch(RuntimeException e){if(valid(g)){s.scanError="جدولة المسح: "+e.getMessage();s.scanPauseUntil=SystemClock.elapsedRealtime()+5000;}}
+    }
     private void scan(State s,int g){
         if(!valid(g)||!scanEnabled||s.symbols.isEmpty())return;
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
-        if(now<s.blockedUntil||now<s.scanPauseUntil)return;
-        String best=null;long oldest=Long.MAX_VALUE;double volume=-1;
-        // Oldest attempt first; among unvisited pairs, highest quote volume first.
+        if(now<s.blockedUntil||now<s.scanPauseUntil||!s.planner.canReserve(now,eco))return;
+        ArrayList<ScanPlanner.Choice> choices=new ArrayList<>();
         for(String k:s.symbols){
-            long prev=scanAttempts.getOrDefault(k,-1L);Indicators v=analysis(k);
-            if(MarketIntelligence.current(v,wall))continue;
-            long retry=scanStatus(k).equals("ERROR")||scanStatus(k).equals("INSUFFICIENT")?180000:25000;
-            if(prev>=0&&now-prev<retry)continue;
-            Quote q=quotes.get(k);double vol=q!=null&&Double.isFinite(q.volume)?q.volume:0;
-            if(best==null||prev<oldest||prev==oldest&&vol>volume){best=k;oldest=prev;volume=vol;}
+            Quote q=quotes.get(k);
+            choices.add(new ScanPlanner.Choice(k,MarketIntelligence.current(analysis(k),wall),q==null?0:q.volume));
         }
-        if(best==null)return;
-        scanAttempts.put(best,now);scanStates.put(best,"LOADING");
-        s.scanPauseUntil=now+(eco?4000:0);
-        long started=SystemClock.elapsedRealtime();
+        ScanPlanner.Claim job;
+        synchronized(s){
+            if(!valid(g)||!scanEnabled||SystemClock.elapsedRealtime()<Math.max(s.blockedUntil,s.scanPauseUntil))return;
+            job=s.planner.reserve(choices,SystemClock.elapsedRealtime(),eco);
+        }
+        if(job==null)return;
+        String key=job.key;long started=SystemClock.elapsedRealtime();
+        ScanPlanner.Result result=ScanPlanner.Result.WAITING;
         try{
-            List<Indicators.Candle> prior=scanWindows.get(best),candles=null;
+            if(!valid(g)||!scanEnabled)return;
+            List<Indicators.Candle> prior=scanWindows.get(key),candles=null;
             if(ScanWindow.canRefresh(prior,wall,Indicators.INTERVAL)){
                 s.scanDelta.incrementAndGet();
-                candles=ScanWindow.merge(prior,fetchCandles(best,"15m",ScanWindow.DELTA),System.currentTimeMillis(),Indicators.INTERVAL);
+                candles=ScanWindow.merge(prior,fetchCandles(key,"15m",ScanWindow.DELTA),System.currentTimeMillis(),Indicators.INTERVAL);
             }
             if(candles==null){
+                if(!valid(g)||!scanEnabled)return;
                 s.scanFull.incrementAndGet();
-                candles=ScanWindow.merge(null,fetchCandles(best,"15m",ScanWindow.LIMIT),System.currentTimeMillis(),Indicators.INTERVAL);
+                candles=ScanWindow.merge(null,fetchCandles(key,"15m",ScanWindow.LIMIT),System.currentTimeMillis(),Indicators.INTERVAL);
             }
-            Indicators v=candles==null?null:Indicators.calculate(candles,System.currentTimeMillis());
-            if(valid(g)){
-                if(candles!=null&&v!=null){
-                    if(scanWindows.size()>=1600&&!scanWindows.containsKey(best)){
-                        Iterator<String> it=scanWindows.keySet().iterator();if(it.hasNext())scanWindows.remove(it.next());
-                    }
-                    scanWindows.put(best,candles);putPrimary(best,v);
+            long checkedAt=System.currentTimeMillis();
+            Indicators v=candles==null?null:Indicators.calculate(candles,checkedAt);
+            if(!valid(g)||!s.symbols.contains(key))return;
+            if(candles!=null&&v!=null){
+                if(scanWindows.size()>=1600&&!scanWindows.containsKey(key)){
+                    Iterator<String> it=scanWindows.keySet().iterator();if(it.hasNext())scanWindows.remove(it.next());
                 }
-                scanStates.put(best,v==null?"INSUFFICIENT":"COMPLETE");s.scanError="";s.lastScanDuration=SystemClock.elapsedRealtime()-started;
+                scanWindows.put(key,candles);putPrimary(key,v);
+            }
+            result=v==null?ScanPlanner.Result.INSUFFICIENT:MarketIntelligence.current(v,checkedAt)?ScanPlanner.Result.COMPLETE:ScanPlanner.Result.STALE;
+            synchronized(s){
+                s.scanFailures=0;s.scanError="";s.lastScanDuration=SystemClock.elapsedRealtime()-started;
+                if(result==ScanPlanner.Result.COMPLETE)s.lastScanSuccess=SystemClock.elapsedRealtime();
             }
         }catch(Exception e){
-            if(valid(g)){scanStates.put(best,"ERROR");s.scanPauseUntil=SystemClock.elapsedRealtime()+15000;s.scanError="الماسح: "+e.getMessage();}
-        }
+            result=ScanPlanner.Result.ERROR;
+            if(valid(g)){
+                synchronized(s){
+                    // A single failed pair gets its own retry; only repeated failures slow the whole market.
+                    s.scanFailures=Math.min(8,s.scanFailures+1);
+                    if(s.scanFailures>=3)s.scanPauseUntil=Math.max(s.scanPauseUntil,SystemClock.elapsedRealtime()+Math.min(30000,3000L*(s.scanFailures-2)));
+                    s.scanError="آخر خطأ في الشموع: "+key.substring(key.indexOf(':')+1)+" • "+e.getMessage();
+                }
+            }
+        }finally{s.planner.finish(job,result,SystemClock.elapsedRealtime());}
     }
     void requestBars(String key){requestBars(key,"15m");}
     synchronized void requestBars(String key,String frame){
-        if(!active||fixture||chartBusy||!listed(key))return;
+        if(!active||chartBusy||!listed(key))return;
         String id=key+"|"+frame;
         long now=SystemClock.elapsedRealtime();
-        if(now-chartAttempts.getOrDefault(id,-60000L)<25000)return;
         Bars b=history.get(id);
+        boolean current=b!=null&&MarketIntelligence.current(b.values,System.currentTimeMillis());
+        if(now-chartAttempts.getOrDefault(id,-60000L)<(current?25000:5000))return;
         if(b!=null&&now-b.received<60000&&b.values!=null&&MarketIntelligence.current(b.values,System.currentTimeMillis()))return;
         if(now<state(key.split(":")[0]).blockedUntil)return;
         chartBusy=true;chartAttempts.put(id,now);int g=generation;
@@ -288,26 +324,33 @@ final class MarketFeed {
                         if(least!=null)history.remove(least);
                     }
                     history.put(id,bars);
-                    if(frame.equals("15m")){scanAttempts.put(key,SystemClock.elapsedRealtime());putPrimary(key,bars.values);scanStates.put(key,bars.values==null?"INSUFFICIENT":"COMPLETE");}
+                    if(frame.equals("15m"))putPrimary(key,bars.values);
                 }
             }catch(Exception e){if(valid(g))state(key.split(":")[0]).error="الشموع: "+e.getMessage();}
             finally{chartBusy=false;}
         });
     }
+    private List<Indicators.Candle> fixtureCandles(String frame,int count){
+        long now=System.currentTimeMillis(),period=Indicators.interval(frame),start=(now/period-count+1)*period;
+        ArrayList<Indicators.Candle> candles=new ArrayList<>();
+        for(int i=0;i<count;i++){
+            long index=start/period+i;
+            double p=90+Math.floorMod(index,240)*.04+Math.sin(Math.floorMod(index,60)*.4)*.5;
+            candles.add(new Indicators.Candle(start+i*period,p,p+.3,Math.min(p-.3,p+.1),p+.1,100+Math.floorMod(index,240)));
+        }
+        return candles;
+    }
     private void seed(){
-        long now=System.currentTimeMillis(), elapsed=SystemClock.elapsedRealtime();
+        long now=System.currentTimeMillis(),elapsed=SystemClock.elapsedRealtime();
         for(State s:Arrays.asList(spot,futures)){
-            String k=s.market+":BTCUSDT";s.symbols=Collections.singleton(k);s.lastRest=elapsed;
-            quotes.put(k,new Quote(k,100,2,1000000,now,elapsed,false));
+            String k=s.market+":BTCUSDT";
+            Set<String> symbols=new HashSet<>(Arrays.asList(k,s.market+":ETHUSDT",s.market+":SOLUSDT"));
+            s.symbols=Collections.unmodifiableSet(symbols);s.lastRest=elapsed;
+            for(String key:symbols)quotes.put(key,new Quote(key,100,2,10000000,now,elapsed,false));
             for(String frame:Arrays.asList("1m","5m","15m","30m","1h","4h","1d")){
-                ArrayList<Indicators.Candle> candles=new ArrayList<>();
-                long period=Indicators.interval(frame),start=(now/period-239)*period;
-                for(int i=0;i<240;i++){
-                    double p=90+i*.04+Math.sin(i*.4)*.5;
-                    candles.add(new Indicators.Candle(start+i*period,p,p+.3,p-.3,p+.1,100+i));
-                }
-                Bars b=new Bars(candles,frame);history.put(k+"|"+frame,b);
-                if(frame.equals("15m")){putPrimary(k,b.values);scanAttempts.put(k,elapsed);scanStates.put(k,"COMPLETE");}
+                // The other pairs enter the real scan scheduler, using synthetic candles.
+                Bars b=new Bars(fixtureCandles(frame,240),frame);history.put(k+"|"+frame,b);
+                if(frame.equals("15m"))putPrimary(k,b.values);
             }
         }
     }
