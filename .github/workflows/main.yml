@@ -1,12 +1,12 @@
-name: SmartTraderAI V4.3 Stability - Build and Test
+name: SmartTraderAI V4.4 Strategy Lab - Build and Test
 on:
   workflow_dispatch:
   push:
-    branches: [smarttrader-v43]
+    branches: [smarttrader-v44]
 permissions:
   contents: read
 concurrency:
-  group: smarttrader-v43-${{ github.ref }}
+  group: smarttrader-v44-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
@@ -37,17 +37,18 @@ jobs:
       - name: Test pure Java paper ledger and indicators
         run: |
           mkdir -p /tmp/engine-check
-          javac -d /tmp/engine-check app/src/main/java/com/smarttraderai/app/{PaperEngine,Indicators,SmartSignal,MarketIntelligence,ScanWindow,DecisionJournal,ScanPlanner}.java tests/EngineCheck.java tests/AnalysisCheck.java tests/IntelligenceCheck.java tests/StabilityCheck.java
+          javac -d /tmp/engine-check app/src/main/java/com/smarttraderai/app/{PaperEngine,Indicators,SmartSignal,MarketIntelligence,ScanWindow,DecisionJournal,ScanPlanner,BacktestHistory,BacktestEngine}.java tests/EngineCheck.java tests/AnalysisCheck.java tests/IntelligenceCheck.java tests/StabilityCheck.java tests/BacktestCheck.java
           java -cp /tmp/engine-check com.smarttraderai.app.EngineCheck
           java -cp /tmp/engine-check com.smarttraderai.app.AnalysisCheck
           java -cp /tmp/engine-check com.smarttraderai.app.IntelligenceCheck
           java -cp /tmp/engine-check com.smarttraderai.app.StabilityCheck
+          java -cp /tmp/engine-check com.smarttraderai.app.BacktestCheck
       - name: Unit tests and APK build
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - name: Upload beta APK
         uses: actions/upload-artifact@v6
         with:
-          name: SmartTraderAI-V4.3-PRO-APK
+          name: SmartTraderAI-V4.4-Strategy-Lab-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -95,6 +96,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: V4.3-Android-test-reports
+          name: V4.4-Android-test-reports
           path: app/build/reports/androidTests/
           if-no-files-found: ignore
