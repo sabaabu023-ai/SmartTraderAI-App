@@ -28,13 +28,31 @@ final class LedgerStore {
             if(Math.abs(pos.quantity*pos.entry-pos.margin)>1e-6*Math.max(1,pos.margin)||Math.abs(pos.entryFee-pos.margin*PaperEngine.FEE)>1e-6*Math.max(1,pos.margin))throw new JSONException("Invalid position accounting");
             entryFees+=pos.entryFee;
         }
+        if(o.has("riskDay")){
+            e.riskDay=o.getLong("riskDay");e.riskWeek=o.getLong("riskWeek");
+            e.dailyNet=o.getDouble("dailyNet");e.weeklyNet=o.getDouble("weeklyNet");
+            if(!Double.isFinite(e.dailyNet)||!Double.isFinite(e.weeklyNet))throw new JSONException("Invalid risk state");
+        }else{
+            // Migrate available historical closes; if truncated within a period, fail closed for that period.
+            long now=System.currentTimeMillis();e.rollRisk(now);
+            for(PaperEngine.Trade trade:e.trades){
+                if(trade.time>now)throw new JSONException("Invalid trade timestamp");
+                if(PaperEngine.day(trade.time)==e.riskDay)e.dailyNet+=trade.net;
+                if(PaperEngine.week(trade.time)==e.riskWeek)e.weeklyNet+=trade.net;
+            }
+            if(e.trades.size()>=250){
+                long oldest=e.trades.get(0).time;
+                if(PaperEngine.day(oldest)==e.riskDay)e.dailyNet=Math.min(e.dailyNet,-PaperEngine.DAILY_LIMIT);
+                if(PaperEngine.week(oldest)==e.riskWeek)e.weeklyNet=Math.min(e.weeklyNet,-PaperEngine.WEEKLY_LIMIT);
+            }
+        }
         double expected=PaperEngine.INITIAL+e.realized-entryFees;
         if(Math.abs(e.cash+e.locked()-expected)>1e-6*Math.max(1,Math.abs(expected)))throw new JSONException("Ledger does not reconcile");
         return e;
     }
     static boolean save(SharedPreferences prefs,PaperEngine e){
         try{
-            JSONObject o=new JSONObject().put("cash",e.cash).put("realized",e.realized).put("fees",e.fees);
+            JSONObject o=new JSONObject().put("cash",e.cash).put("realized",e.realized).put("fees",e.fees).put("riskDay",e.riskDay).put("riskWeek",e.riskWeek).put("dailyNet",e.dailyNet).put("weeklyNet",e.weeklyNet);
             JSONArray p=new JSONArray(),t=new JSONArray();
             for(PaperEngine.Position x:e.positions.values())p.put(new JSONObject().put("key",x.key).put("short",x.shortSide).put("entry",x.entry).put("qty",x.quantity).put("margin",x.margin).put("entryFee",x.entryFee).put("stop",x.stop).put("target",x.target).put("time",x.time));
             for(PaperEngine.Trade x:e.trades)t.put(new JSONObject().put("key",x.key).put("reason",x.reason).put("short",x.shortSide).put("entry",x.entry).put("exit",x.exit).put("net",x.net).put("fee",x.fee).put("time",x.time));
