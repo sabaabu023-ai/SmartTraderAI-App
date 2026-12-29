@@ -39,8 +39,8 @@ public class StabilityCheck {
         check(e.open("FUTURES:B",true,100,50,2,1000,1,1)==null,"short");
         Map<String,Double> marks=new HashMap<>();marks.put("SPOT:A",110.0);marks.put("FUTURES:B",90.0);
         PaperEngine.Valuation v=e.valuation(marks);
-        near(v.cash,899.9);near(v.locked,100);near(v.markedGross,10);near(v.estimatedExitFee,.1);
-        near(v.equity,1009.8);near(v.equity,v.cash+v.locked+v.adjustment);near(v.openEntryFees,.1);
+        near(v.cash,899.9);near(v.locked,100);near(v.markedGross,(109.945-100.05)*50/100.05+(99.95-90.045)*50/99.95);near(v.estimatedExitFee,(109.945*50/100.05+90.045*50/99.95)*.001);
+        near(v.equity,899.9+100+v.markedGross-v.estimatedExitFee);near(v.equity,v.cash+v.locked+v.adjustment);near(v.openEntryFees,.1);
         check(v.complete(),"both marks");
         marks.put("FUTURES:B",Double.NaN);v=e.valuation(marks);
         check(v.missing==1&&!v.complete()&&Double.isFinite(v.equity),"invalid mark fallback");
@@ -51,6 +51,16 @@ public class StabilityCheck {
         check(e.open("FUTURES:B",true,100,50,2,e.cash,2,3)==null,"gap setup");
         marks.put("FUTURES:B",1000.0);before=e.valuation(marks).equity;
         e.close("FUTURES:B",1000,"gap",4);near(e.cash,before);
+        PaperEngine r=new PaperEngine();long day=86400000L, monday=4*day;
+        check(r.open("FUTURES:R",true,100,50,2,1000,1,monday)==null,"risk setup");
+        near(r.positions.get("FUTURES:R").entry,99.95);
+        PaperEngine.Trade loss=r.close("FUTURES:R",150,"loss",monday+1);
+        near(loss.exit,150.075);check(loss.net<-20,"loss fixture");
+        check(r.open("SPOT:R",false,100,25,2,r.cash,2,monday+2)!=null,"daily block");
+        check(r.riskBlock(monday+day)==null,"daily resets");
+        r.recordRisk(-30,monday+day);check(r.riskBlock(monday+2*day)!=null,"weekly block");
+        check(r.riskBlock(monday+7*day)==null,"week resets");
+        check(r.riskBlock(monday)!=null,"clock rollback blocked");
         System.out.println("PASS: scheduled scan spacing, concurrent claim cap, per-symbol retry, pause/resume, fairness across 541 synthetic pairs, and mark-to-market reconciliation");
     }
 }
