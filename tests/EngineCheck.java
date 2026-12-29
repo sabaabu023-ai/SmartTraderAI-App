@@ -9,11 +9,11 @@ public class EngineCheck {
   check(e.open("SPOT:BTCUSDT",false,100,25,2,1000,1,1)==null,"open");
   near(e.cash,974.975);near(e.locked(),25);
   check(e.open("SPOT:BTCUSDT",false,100,25,2,1000,1,2)!=null,"duplicate");
-  near(e.equity(Collections.singletonMap("SPOT:BTCUSDT",100.0)),999.95);
-  PaperEngine.Position p=e.positions.get("SPOT:BTCUSDT");near(p.stop,98);near(p.target,104);
+  near(e.equity(Collections.singletonMap("SPOT:BTCUSDT",100.0)),974.975+25+(99.95-100.05)*25/100.05-99.95*25/100.05*.001);
+  PaperEngine.Position p=e.positions.get("SPOT:BTCUSDT");near(p.entry,100.05);near(p.stop,98.05);near(p.target,104.05);
   check("وقف خسارة".equals(e.exitReason(p,97)),"stop");
-  check("جني أرباح".equals(e.exitReason(p,104)),"target");
-  PaperEngine.Trade t=e.close(p.key,104,"target",2);near(t.net,.949);near(e.cash,1000.949);
+  check("جني أرباح".equals(e.exitReason(p,104.1)),"target");
+  PaperEngine.Trade t=e.close(p.key,104,"target",2);near(t.net,(103.948-100.05)*25/100.05-.025-103.948*25/100.05*.001);near(e.cash,1000+t.net);
   check(e.open(p.key,false,100,25,2,1000,1,3)!=null,"candle guard");
   check(e.open("FUTURES:ETHUSDT",true,100,25,2,1000,2,3)==null,"short");
   check(e.exitReason(e.positions.get("FUTURES:ETHUSDT"),103)!=null,"short stop");
