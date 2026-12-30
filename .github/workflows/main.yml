@@ -1,12 +1,12 @@
-name: SmartTraderAI V4.4 Strategy Lab - Build and Test
+name: SmartTraderAI V4.5 Pro Reliability - Build and Test
 on:
   workflow_dispatch:
   push:
-    branches: [smarttrader-v44]
+    branches: [smarttrader-v45]
 permissions:
   contents: read
 concurrency:
-  group: smarttrader-v44-${{ github.ref }}
+  group: smarttrader-v45-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
@@ -37,18 +37,19 @@ jobs:
       - name: Test pure Java paper ledger and indicators
         run: |
           mkdir -p /tmp/engine-check
-          javac -d /tmp/engine-check app/src/main/java/com/smarttraderai/app/{PaperEngine,Indicators,SmartSignal,MarketIntelligence,ScanWindow,DecisionJournal,ScanPlanner,BacktestHistory,BacktestEngine}.java tests/EngineCheck.java tests/AnalysisCheck.java tests/IntelligenceCheck.java tests/StabilityCheck.java tests/BacktestCheck.java
+          javac -d /tmp/engine-check app/src/main/java/com/smarttraderai/app/{PaperEngine,Indicators,SmartSignal,MarketIntelligence,ScanWindow,DecisionJournal,ScanPlanner,BacktestHistory,BacktestEngine,DataQuality,ScanCycle}.java tests/EngineCheck.java tests/AnalysisCheck.java tests/IntelligenceCheck.java tests/StabilityCheck.java tests/BacktestCheck.java tests/ReliabilityCheck.java
           java -cp /tmp/engine-check com.smarttraderai.app.EngineCheck
           java -cp /tmp/engine-check com.smarttraderai.app.AnalysisCheck
           java -cp /tmp/engine-check com.smarttraderai.app.IntelligenceCheck
           java -cp /tmp/engine-check com.smarttraderai.app.StabilityCheck
           java -cp /tmp/engine-check com.smarttraderai.app.BacktestCheck
+          java -cp /tmp/engine-check com.smarttraderai.app.ReliabilityCheck
       - name: Unit tests and APK build
         run: gradle --no-daemon testDebugUnitTest assembleDebug
       - name: Upload beta APK
         uses: actions/upload-artifact@v6
         with:
-          name: SmartTraderAI-V4.4-Strategy-Lab-APK
+          name: SmartTraderAI-V4.5-Pro-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -96,6 +97,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: V4.4-Android-test-reports
+          name: V4.5-Android-test-reports
           path: app/build/reports/androidTests/
           if-no-files-found: ignore

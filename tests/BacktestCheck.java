@@ -60,17 +60,17 @@ public class BacktestCheck {
         check(report.consensus.full.curve.length==s.count+1&&report.trend.full.curve.length==s.count+1&&report.hold.curve.length==s.count+1,"curves aligned");
         check(report.consensus.early.curve.length+report.consensus.late.curve.length==s.count+2,"chronological split");
         near(report.consensus.early.curve[0],1000);near(report.consensus.late.curve[0],1000);
-        for(BacktestEngine.Result result:Arrays.asList(report.consensus.full,report.trend.full,report.hold)){
-            double net=0;for(BacktestEngine.Trade trade:result.trades){check(trade.entryTime>=data.start&&trade.exitTime<data.end&&trade.entryTime<=trade.exitTime,"trade range");net+=trade.net;}
-            near(net,result.net);check(result.maxDrawdown>=0&&result.maxDrawdown<=100,"drawdown");
+        for(BacktestEngine.Result result:Arrays.asList(report.consensus.full,report.trend.full,report.breakout.full,report.hold)){
+            double net=0;for(BacktestEngine.Trade trade:result.trades){check(trade.entryTime>=data.start&&trade.exitTime<data.end&&trade.entryTime<=trade.exitTime,"trade range");near(trade.net,trade.grossBeforeCosts-trade.slippage-trade.fee+trade.capAdjustment);net+=trade.net;}
+            near(net,result.net);near(result.reconciliation,0);check(result.maxDrawdown>=0&&result.maxDrawdown<=100,"drawdown");
         }
         // A changed future candle cannot change earlier equity marks.
         List<Indicators.Candle> changed=new ArrayList<>(data.bars);Indicators.Candle last=changed.get(changed.size()-1);
         changed.set(changed.size()-1,bar(last.time,last.open,Math.max(last.open,last.close*3)*1.01,Math.min(last.open,last.close*.95),last.close*3));
         BacktestEngine.Report future=BacktestEngine.evaluate(new BacktestHistory.Data(s,changed,data.start,data.end),PROGRESS,CHECK);
-        for(int i=0;i<s.count;i++){near(report.consensus.full.curve[i],future.consensus.full.curve[i]);near(report.trend.full.curve[i],future.trend.full.curve[i]);}
+        for(int i=0;i<s.count;i++){near(report.consensus.full.curve[i],future.consensus.full.curve[i]);near(report.trend.full.curve[i],future.trend.full.curve[i]);near(report.breakout.full.curve[i],future.breakout.full.curve[i]);}
         StringWriter w=new StringWriter();report.writeCsv(w,true);
-        check(w.toString().contains("synthetic_fixture")&&w.toString().contains("last_30pct")&&w.toString().contains("time_utc_ms"),"export content");
+        check(w.toString().contains("synthetic_fixture")&&w.toString().contains("last_30pct")&&w.toString().contains("time_utc_ms")&&w.toString().contains("breakout20")&&w.toString().contains("reconciliation_difference_usdt"),"export content");
         System.out.println("PASS: exact paginated closed data, no partial/gap/duplicate bars, next-open no lookahead, adverse slippage, stop-first ambiguity and gap, spot/short rules, balance/drawdown, chronological reset, future mutation independence, CSV report");
         System.out.printf(Locale.US,"Synthetic only: technical %d trades %.2f%%; trend %d trades %.2f%%; hold %.2f%%%n",report.consensus.full.trades.size(),report.consensus.full.returnPct,report.trend.full.trades.size(),report.trend.full.returnPct,report.hold.returnPct);
     }

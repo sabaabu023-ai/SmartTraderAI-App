@@ -7,11 +7,11 @@ final class LedgerStore {
         PaperEngine e=new PaperEngine();
         String saved=prefs.getString("ledger",null);if(saved==null)return e;
         JSONObject o=new JSONObject(saved);
-        e.cash=o.getDouble("cash");e.realized=o.getDouble("realized");e.fees=o.getDouble("fees");
+        e.cash=o.getDouble("cash");e.realized=o.getDouble("realized");e.fees=o.getDouble("fees");e.dailyLoss=o.optDouble("dailyLoss",0);e.riskDay=o.optLong("riskDay",-1);e.dailyLimitPercent=o.optInt("dailyLimitPercent",3);
         JSONArray p=o.getJSONArray("positions");
         for(int i=0;i<p.length();i++){
             JSONObject x=p.getJSONObject(i);
-            PaperEngine.Position pos=new PaperEngine.Position(x.getString("key"),x.getBoolean("short"),x.getDouble("entry"),x.getDouble("qty"),x.getDouble("margin"),x.getDouble("entryFee"),x.getDouble("stop"),x.getDouble("target"),x.getLong("time"));
+            PaperEngine.Position pos=new PaperEngine.Position(x.getString("key"),x.getBoolean("short"),x.getDouble("entry"),x.getDouble("qty"),x.getDouble("margin"),x.getDouble("entryFee"),x.getDouble("stop"),x.getDouble("target"),x.getLong("time"),x.optString("openedBy","سابق"));
             e.positions.put(pos.key,pos);
         }
         JSONArray t=o.getJSONArray("trades");
@@ -21,7 +21,7 @@ final class LedgerStore {
         }
         JSONObject a=o.optJSONObject("lastEntry");
         if(a!=null){java.util.Iterator<String> keys=a.keys();while(keys.hasNext()){String key=keys.next();e.lastEntryCandle.put(key,a.getLong(key));}}
-        if(!Double.isFinite(e.cash)||e.cash<0||!Double.isFinite(e.realized)||!Double.isFinite(e.fees)||e.fees<0||e.positions.size()>PaperEngine.MAX_POSITIONS)throw new JSONException("Invalid ledger");
+        if(!Double.isFinite(e.cash)||e.cash<0||!Double.isFinite(e.realized)||!Double.isFinite(e.fees)||e.fees<0||!Double.isFinite(e.dailyLoss)||e.dailyLoss<0||e.dailyLimitPercent<1||e.dailyLimitPercent>5||e.positions.size()>PaperEngine.MAX_POSITIONS)throw new JSONException("Invalid ledger");
         double entryFees=0;
         for(PaperEngine.Position pos:e.positions.values()){
             if(!PaperEngine.positive(pos.entry)||!PaperEngine.positive(pos.quantity)||!PaperEngine.positive(pos.margin)||!PaperEngine.positive(pos.stop)||!PaperEngine.positive(pos.target)||!Double.isFinite(pos.entryFee)||pos.entryFee<0||pos.shortSide&&pos.key.startsWith("SPOT:"))throw new JSONException("Invalid position");
@@ -34,9 +34,9 @@ final class LedgerStore {
     }
     static boolean save(SharedPreferences prefs,PaperEngine e){
         try{
-            JSONObject o=new JSONObject().put("cash",e.cash).put("realized",e.realized).put("fees",e.fees);
+            JSONObject o=new JSONObject().put("cash",e.cash).put("realized",e.realized).put("fees",e.fees).put("dailyLoss",e.dailyLoss).put("riskDay",e.riskDay).put("dailyLimitPercent",e.dailyLimitPercent);
             JSONArray p=new JSONArray(),t=new JSONArray();
-            for(PaperEngine.Position x:e.positions.values())p.put(new JSONObject().put("key",x.key).put("short",x.shortSide).put("entry",x.entry).put("qty",x.quantity).put("margin",x.margin).put("entryFee",x.entryFee).put("stop",x.stop).put("target",x.target).put("time",x.time));
+            for(PaperEngine.Position x:e.positions.values())p.put(new JSONObject().put("key",x.key).put("short",x.shortSide).put("entry",x.entry).put("qty",x.quantity).put("margin",x.margin).put("entryFee",x.entryFee).put("stop",x.stop).put("target",x.target).put("time",x.time).put("openedBy",x.openedBy));
             for(PaperEngine.Trade x:e.trades)t.put(new JSONObject().put("key",x.key).put("reason",x.reason).put("short",x.shortSide).put("entry",x.entry).put("exit",x.exit).put("net",x.net).put("fee",x.fee).put("time",x.time));
             JSONObject a=new JSONObject();for(String k:e.lastEntryCandle.keySet())a.put(k,e.lastEntryCandle.get(k));
             o.put("positions",p).put("trades",t).put("lastEntry",a);

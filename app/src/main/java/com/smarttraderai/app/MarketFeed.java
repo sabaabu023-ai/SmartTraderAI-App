@@ -12,8 +12,9 @@ final class MarketFeed {
     static final String SPOT="SPOT", FUTURES="FUTURES";
     static final long FRESH=30000, STREAM_FRESH=12000;
     static final class Quote {
-        final String key; final double price,change,volume; final long event,received; final boolean stream;
-        Quote(String k,double p,double c,double v,long e,long r,boolean s){key=k;price=p;change=c;volume=v;event=e;received=r;stream=s;}
+        final String key; final double price,change,volume; final long event,received; final boolean stream; final String source;
+        Quote(String k,double p,double c,double v,long e,long r,boolean s){this(k,p,c,v,e,r,s,s?"بث":"REST عام");}
+        Quote(String k,double p,double c,double v,long e,long r,boolean s,String source){key=k;price=p;change=c;volume=v;event=e;received=r;stream=s;this.source=source;}
         long receivedAge(){return SystemClock.elapsedRealtime()-received;}
         long sourceAge(){return System.currentTimeMillis()-event;}
         boolean fresh(){return MarketIntelligence.quoteFresh(price,event,receivedAge(),System.currentTimeMillis());}
@@ -26,8 +27,10 @@ final class MarketFeed {
         final String market; volatile String error=""; volatile long lastStream=0,lastRest=0,connectedAt=0;
         volatile Set<String> symbols=Collections.emptySet(); volatile WebSocket socket;
         volatile long lastDiscovery=0,lastRestAttempt=0,blockedUntil=0,scanPauseUntil=0; volatile String scanError=""; int attempt=0;
-        final ScanPlanner planner=new ScanPlanner(); int scanFailures=0; volatile long lastScanSuccess=0;
-        volatile long lastRestDuration=-1,lastStreamLag=-1,lastScanDuration=-1;
+        final ScanPlanner planner=new ScanPlanner(); final ScanCycle cycle=new ScanCycle(); int scanFailures=0; volatile long lastScanSuccess=0;
+        volatile long lastRestDuration=-1,lastRestAttemptDuration=-1,lastStreamLag=-1,lastScanDuration=-1,nextBulk=0;
+        volatile long lastCycleCheck=-10000; volatile int bulkFailures=0; volatile String priorityError="",lastFailure="";
+        final AtomicLong priorityRequests=new AtomicLong(),priorityHits=new AtomicLong(),priorityFailures=new AtomicLong(),deltaHits=new AtomicLong(),timeouts=new AtomicLong();
         final AtomicLong requests=new AtomicLong(),errors=new AtomicLong(),bodyBytes=new AtomicLong(),scanFull=new AtomicLong(),scanDelta=new AtomicLong();
         State(String market){this.market=market;}
         String status(){
@@ -40,6 +43,9 @@ final class MarketFeed {
     private final OkHttpClient rest=new OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS).callTimeout(20,TimeUnit.SECONDS).build();
     private final OkHttpClient ws=rest.newBuilder().callTimeout(0,TimeUnit.MILLISECONDS).readTimeout(0,TimeUnit.MILLISECONDS).pingInterval(20,TimeUnit.SECONDS).build();
     private final ScheduledExecutorService scheduler=Executors.newScheduledThreadPool(2);
+    private final ScheduledExecutorService priorityIO=Executors.newScheduledThreadPool(2);
+    private volatile List<String> priorityKeys=Collections.emptyList();
+    private final ConcurrentHashMap<String,Long> priorityAttempts=new ConcurrentHashMap<>();
     private final ExecutorService chartIO=Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService scanner=Executors.newScheduledThreadPool(4);
     private final ConcurrentHashMap<String,Indicators> primary=new ConcurrentHashMap<>();
@@ -54,6 +60,33 @@ final class MarketFeed {
     private final Map<String,Long> chartAttempts=new ConcurrentHashMap<>();
     private final boolean fixture;
     MarketFeed(boolean fixture){this.fixture=fixture;}
+    void setPriority(Collection<String> open,String selected){
+        LinkedHashSet<String> keys=new LinkedHashSet<>(open);if(selected!=null)keys.add(selected);
+        priorityKeys=Collections.unmodifiableList(new ArrayList<>(keys));
+        priorityAttempts.keySet().retainAll(keys);
+    }
+    private void priorityTick(State s,int g){
+        if(!valid(g)||SystemClock.elapsedRealtime()<s.blockedUntil)return;
+        long elapsed=SystemClock.elapsedRealtime();
+        String key=null;long oldest=Long.MAX_VALUE;
+        for(String k:priorityKeys){
+            if(!k.startsWith(s.market+":")||!listed(k))continue;
+            Quote q=quote(k);long attempt=priorityAttempts.getOrDefault(k,-60000L);
+            if(DataQuality.needsPriority(q!=null&&q.fresh(),q==null?Long.MAX_VALUE:Math.max(q.receivedAge(),q.sourceAge()),elapsed-attempt)&&attempt<oldest){key=k;oldest=attempt;}
+        }
+        if(key==null)return;
+        priorityAttempts.put(key,elapsed);s.priorityRequests.incrementAndGet();
+        try{
+            if(fixture)return;
+            String url=base(s)+"/ticker/24hr?symbol="+java.net.URLEncoder.encode(key.substring(key.indexOf(':')+1),"UTF-8")+(SPOT.equals(s.market)?"&type=MINI":"");
+            JSONObject x=new JSONObject(get(url));long now=System.currentTimeMillis();
+            Quote parsed=parse(s.market,x,false,SystemClock.elapsedRealtime(),now);
+            if(!valid(g))return;
+            if(parsed==null||!key.equals(parsed.key)||!parsed.fresh())throw new IOException("سعر الزوج غير حديث أو غير مطابق");
+            Quote q=new Quote(parsed.key,parsed.price,parsed.change,parsed.volume,parsed.event,parsed.received,false,"REST للزوج");
+            mergeQuote(q,g);s.priorityHits.incrementAndGet();s.priorityError="";
+        }catch(Exception e){if(valid(g)){s.priorityFailures.incrementAndGet();s.priorityError=DataQuality.failure(e)+" • "+e.getMessage();}}
+    }
     State state(String m){return SPOT.equals(m)?spot:futures;}
     Quote quote(String k){return quotes.get(k);}
     Bars bars(String k){return bars(k,"15m");}
@@ -114,7 +147,7 @@ final class MarketFeed {
             }
             if(!r.isSuccessful()||r.body()==null)throw new IOException("HTTP "+r.code());
             String body=r.body().string();s.bodyBytes.addAndGet(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);return body;
-        }catch(IOException e){s.errors.incrementAndGet();throw e;}finally{if(history!=null)history.detach(call);}
+        }catch(IOException e){if(!call.isCanceled()){s.errors.incrementAndGet();s.lastFailure=DataQuality.failure(e);if(e instanceof java.net.SocketTimeoutException||e instanceof java.io.InterruptedIOException)s.timeouts.incrementAndGet();}throw e;}finally{if(history!=null)history.detach(call);}
     }
     BacktestHistory.Data historical(BacktestHistory.Spec spec,BacktestHistory.Progress progress,HistoryControl control)throws Exception{
         State state=stateForKey(spec.key);
@@ -147,8 +180,11 @@ final class MarketFeed {
         active=true; final int g=++generation;
         if(fixture)seed();
         for(State s:Arrays.asList(spot,futures)){
-            s.lastStream=0;s.lastRest=0;s.lastRestAttempt=0;s.connectedAt=0;
-            if(!fixture)tasks.add(scheduler.scheduleWithFixedDelay(()->safeTick(s,g),0,4,TimeUnit.SECONDS));
+            s.lastStream=0;s.lastRest=0;s.lastRestAttempt=0;s.nextBulk=0;s.connectedAt=0;
+            if(!fixture){
+                tasks.add(scheduler.scheduleWithFixedDelay(()->safeTick(s,g),0,4,TimeUnit.SECONDS));
+                tasks.add(priorityIO.scheduleWithFixedDelay(()->{try{priorityTick(s,g);}catch(RuntimeException e){if(valid(g))s.priorityError=e.getMessage();}},1,2,TimeUnit.SECONDS));
+            }
             else{
                 s.lastRest=SystemClock.elapsedRealtime();
                 tasks.add(scheduler.scheduleWithFixedDelay(()->{
@@ -169,9 +205,9 @@ final class MarketFeed {
             WebSocket socket=s.socket;s.socket=null;if(socket!=null)socket.cancel();
             s.lastStream=0;s.lastRest=0;s.connectedAt=0;s.planner.cancel();
         }
-        quotes.clear();rest.dispatcher().cancelAll();
+        quotes.clear();priorityAttempts.clear();rest.dispatcher().cancelAll();
     }
-    void dispose(){stop();scheduler.shutdownNow();scanner.shutdownNow();chartIO.shutdownNow();rest.connectionPool().evictAll();}
+    void dispose(){stop();scheduler.shutdownNow();priorityIO.shutdownNow();scanner.shutdownNow();chartIO.shutdownNow();rest.connectionPool().evictAll();}
     private boolean valid(int g){return active&&g==generation;}
     private void safeTick(State s,int g){try{tick(s,g);}catch(RuntimeException e){if(valid(g))s.error="الاتصال: "+e.getMessage();}}
     private void tick(State s,int g){
@@ -180,7 +216,7 @@ final class MarketFeed {
         if(now<s.blockedUntil)return;
         try{
             if(s.symbols.isEmpty()||now-s.lastDiscovery>600000){
-                JSONObject o=new JSONObject(get(base(s)+"/exchangeInfo"));
+                JSONObject o=new JSONObject(get(base(s)+"/exchangeInfo"+(SPOT.equals(s.market)?"?permissions=SPOT&showPermissionSets=false":"")));
                 Set<String> symbols=new HashSet<>(); JSONArray arr=o.getJSONArray("symbols");
                 for(int i=0;i<arr.length();i++){
                     JSONObject x=arr.getJSONObject(i);
@@ -209,17 +245,20 @@ final class MarketFeed {
             }
         }
         boolean live=s.lastStream>0&&now-s.lastStream<STREAM_FRESH;
-        long period=live?18000:12000;
-        if(s.lastRestAttempt==0||now-s.lastRestAttempt>=period){
-            s.lastRestAttempt=now;
+        if(s.lastRestAttempt==0||now>=s.nextBulk){
+            s.lastRestAttempt=now;long started=now;
             try{
-                long started=SystemClock.elapsedRealtime();
-                JSONArray arr=new JSONArray(get(base(s)+"/ticker/24hr"));s.lastRestDuration=SystemClock.elapsedRealtime()-started;
+                JSONArray arr=new JSONArray(get(base(s)+"/ticker/24hr"+(SPOT.equals(s.market)?"?type=MINI":"")));
                 if(!valid(g))return;
                 int count=ingest(s,arr,false,SystemClock.elapsedRealtime(),g);
-                if(count>0){s.lastRest=SystemClock.elapsedRealtime();if(!live)s.error="";}
-                else s.error="لم تصل أسعار REST صالحة";
-            }catch(Exception e){if(valid(g))s.error="REST: "+e.getMessage();}
+                if(count>0){s.lastRest=SystemClock.elapsedRealtime();s.lastRestDuration=s.lastRest-started;s.bulkFailures=0;if(!live)s.error="";}
+                else throw new IOException("لم تصل أسعار REST حديثة");
+            }catch(Exception e){if(valid(g)){s.bulkFailures=Math.min(8,s.bulkFailures+1);s.error="REST عام: "+DataQuality.failure(e)+" • "+e.getMessage();}}
+            finally{if(valid(g)){
+                long done=SystemClock.elapsedRealtime();s.lastRestAttemptDuration=done-started;
+                int fresh=0;for(String k:s.symbols){Quote q=quote(k);if(q!=null&&q.fresh())fresh++;}
+                s.nextBulk=done+DataQuality.nextBulkDelay(live,fresh,s.symbols.size(),s.bulkFailures);
+            }}
         }
     }
     private void connect(State s,int g){
@@ -246,7 +285,7 @@ final class MarketFeed {
         double price=x.optDouble(stream?"c":"lastPrice",Double.NaN);
         if(!PaperEngine.positive(price))return null;
         long event=x.optLong(stream?"E":"closeTime",0);
-        if(event<=0||(stream&&event<now-120000)||event>now+60000)return null;
+        if(!DataQuality.plausibleEvent(event,now))return null;
         double change=x.optDouble(stream?"P":"priceChangePercent",Double.NaN);
         if(!Double.isFinite(change)){
             double open=x.optDouble(stream?"o":"openPrice",Double.NaN);
@@ -261,20 +300,25 @@ final class MarketFeed {
             JSONObject x=arr.optJSONObject(i);if(x==null)continue;
             Quote q=parse(s.market,x,stream,received,now);if(q==null||!s.symbols.contains(q.key))continue;
             if(!valid(g))break;
-            quotes.compute(q.key,(k,old)->!valid(g)?old:old==null||q.event>old.event||q.event==old.event&&q.received>=old.received&&(q.stream||!old.stream)?q:old);
+            mergeQuote(q,g);
             if(q.fresh()){count++;if(stream)s.lastStreamLag=now-q.event;}
         }
         return count;
     }
+    private void mergeQuote(Quote q,int g){
+        quotes.compute(q.key,(k,old)->!valid(g)?old:old==null||q.event>old.event||q.event==old.event&&q.received>=old.received&&(q.stream||!old.stream)?q:old);
+    }
     private List<Indicators.Candle> fetchCandles(String key,String frame,int limit)throws Exception{
-        String[] parts=key.split(":");Indicators.interval(frame);
+        String[] parts=key.split(":");long period=Indicators.interval(frame);
         if(fixture)return fixtureCandles(frame,limit);
         JSONArray rows=new JSONArray(get(base(state(parts[0]))+"/klines?symbol="+java.net.URLEncoder.encode(parts[1],"UTF-8")+"&interval="+frame+"&limit="+limit));
         ArrayList<Indicators.Candle> candles=new ArrayList<>();
         for(int i=0;i<rows.length();i++){
             JSONArray a=rows.getJSONArray(i);
             double o=a.getDouble(1),h=a.getDouble(2),l=a.getDouble(3),c=a.getDouble(4),volume=a.optDouble(5,Double.NaN);
-            if(PaperEngine.positive(o)&&PaperEngine.positive(h)&&PaperEngine.positive(l)&&PaperEngine.positive(c)&&h>=Math.max(o,c)&&l<=Math.min(o,c))candles.add(new Indicators.Candle(a.getLong(0),o,h,l,c,volume));
+            Indicators.Candle candle=new Indicators.Candle(a.getLong(0),o,h,l,c,volume);
+            if(!DataQuality.candle(candle,a.getLong(6),period,candles.isEmpty()?0:candles.get(candles.size()-1).time))throw new IOException("شموع غير متصلة أو غير صالحة");
+            candles.add(candle);
         }
         return candles;
     }
@@ -286,7 +330,19 @@ final class MarketFeed {
         try{scan(s,g);}catch(RuntimeException e){if(valid(g)){s.scanError="جدولة المسح: "+e.getMessage();s.scanPauseUntil=SystemClock.elapsedRealtime()+5000;}}
     }
     private void scan(State s,int g){
-        if(!valid(g)||!scanEnabled||historicalBusy||s.symbols.isEmpty())return;
+        if(!valid(g)||s.symbols.isEmpty())return;
+        long tick=SystemClock.elapsedRealtime();
+        if(tick-s.lastCycleCheck>=1000){
+            synchronized(s){
+                if(tick-s.lastCycleCheck>=1000){
+                    s.lastCycleCheck=tick;long wall=System.currentTimeMillis();Set<String> keys=s.symbols;
+                    HashSet<String> current=new HashSet<>();
+                    for(String k:keys)if(MarketIntelligence.current(analysis(k),wall))current.add(k);
+                    s.cycle.observe(Math.floorDiv(wall,Indicators.INTERVAL)*Indicators.INTERVAL-Indicators.INTERVAL,keys,current);
+                }
+            }
+        }
+        if(!scanEnabled||historicalBusy)return;
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
         if(now<s.blockedUntil||now<s.scanPauseUntil||!s.planner.canReserve(now,eco))return;
         ArrayList<ScanPlanner.Choice> choices=new ArrayList<>();
@@ -301,6 +357,7 @@ final class MarketFeed {
         }
         if(job==null)return;
         String key=job.key;long started=SystemClock.elapsedRealtime();
+        long epoch=Math.floorDiv(wall,Indicators.INTERVAL)*Indicators.INTERVAL-Indicators.INTERVAL;
         ScanPlanner.Result result=ScanPlanner.Result.WAITING;
         try{
             if(!valid(g)||!scanEnabled||historicalBusy)return;
@@ -308,6 +365,7 @@ final class MarketFeed {
             if(ScanWindow.canRefresh(prior,wall,Indicators.INTERVAL)){
                 s.scanDelta.incrementAndGet();
                 candles=ScanWindow.merge(prior,fetchCandles(key,"15m",ScanWindow.DELTA),System.currentTimeMillis(),Indicators.INTERVAL);
+                if(candles!=null)s.deltaHits.incrementAndGet();
             }
             if(candles==null){
                 if(!valid(g)||!scanEnabled||historicalBusy)return;
@@ -338,7 +396,10 @@ final class MarketFeed {
                     s.scanError="آخر خطأ في الشموع: "+key.substring(key.indexOf(':')+1)+" • "+e.getMessage();
                 }
             }
-        }finally{s.planner.finish(job,result,SystemClock.elapsedRealtime());}
+        }finally{
+            s.planner.finish(job,result,SystemClock.elapsedRealtime());
+            if(valid(g)&&result!=ScanPlanner.Result.WAITING)s.cycle.finish(epoch,key,result==ScanPlanner.Result.COMPLETE);
+        }
     }
     void requestBars(String key){requestBars(key,"15m");}
     synchronized void requestBars(String key,String frame){
@@ -362,7 +423,11 @@ final class MarketFeed {
                         if(least!=null)history.remove(least);
                     }
                     history.put(id,bars);
-                    if(frame.equals("15m"))putPrimary(key,bars.values);
+                    if(frame.equals("15m")){
+                        putPrimary(key,bars.values);
+                        List<Indicators.Candle> window=ScanWindow.merge(null,candles,System.currentTimeMillis(),Indicators.INTERVAL);
+                        if(window!=null)scanWindows.compute(key,(k,old)->old==null||window.get(window.size()-1).time>=old.get(old.size()-1).time?window:old);
+                    }
                 }
             }catch(Exception e){if(valid(g))state(key.split(":")[0]).error="الشموع: "+e.getMessage();}
             finally{chartBusy=false;}
