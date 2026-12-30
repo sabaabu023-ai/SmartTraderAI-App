@@ -12,13 +12,13 @@ android {
         minSdk = 23
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 44
-        versionName = "4.4-beta"
+        versionCode = 45
+        versionName = "4.5-beta"
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".strategylab"
+            applicationIdSuffix = ".reliability"
             versionNameSuffix = "-preview"
         }
     }
