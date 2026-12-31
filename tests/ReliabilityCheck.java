@@ -9,6 +9,7 @@ public class ReliabilityCheck {
         check(DataQuality.plausibleEvent(now,now),"valid event");
         check(!DataQuality.plausibleEvent(now+6000,now)&&!DataQuality.plausibleEvent(now-121000,now),"reject future and stale source");
         check(!MarketIntelligence.quoteFresh(100,now-31000,0,now),"recent receipt cannot revive old event");
+        check(DataQuality.reconnectDelay(1)==2000&&DataQuality.reconnectDelay(2)==4000&&DataQuality.reconnectDelay(7)==120000&&DataQuality.reconnectDelay(9)==120000,"bounded reconnect backoff");
         check(DataQuality.needsPriority(false,100000,5000)&&!DataQuality.needsPriority(false,100000,4999),"priority retry pacing");
         check(!DataQuality.needsPriority(true,9999,5000)&&DataQuality.needsPriority(true,10000,5000),"priority refresh only if needed");
         check(DataQuality.nextBulkDelay(true,90,100,0)>DataQuality.nextBulkDelay(false,90,100,0),"active WS slows bulk backup");

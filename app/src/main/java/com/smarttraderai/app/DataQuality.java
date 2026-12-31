@@ -26,6 +26,10 @@ final class DataQuality {
         if(failures>0)return Math.min(120000,15000L<<Math.min(3,failures));
         return stream&&total>0&&fresh>=total*.60?45000:20000;
     }
+    static long reconnectDelay(int failures){
+        int n=Math.max(1,Math.min(7,failures));
+        return Math.min(120000L,2000L<<(n-1));
+    }
     static boolean needsPriority(boolean fresh,long age,long sinceAttempt){
         return (!fresh||age>=10000)&&sinceAttempt>=5000;
     }
