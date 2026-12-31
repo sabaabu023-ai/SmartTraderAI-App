@@ -26,7 +26,7 @@ final class MarketFeed {
     static final class State {
         final String market; volatile String error=""; volatile long lastStream=0,lastRest=0,connectedAt=0;
         volatile Set<String> symbols=Collections.emptySet(); volatile WebSocket socket;
-        volatile long lastDiscovery=0,lastRestAttempt=0,blockedUntil=0,scanPauseUntil=0; volatile String scanError=""; int attempt=0;
+        volatile long lastDiscovery=0,lastRestAttempt=0,blockedUntil=0,scanPauseUntil=0,nextConnectAt=0; volatile String scanError=""; int attempt=0,connectFailures=0;
         final ScanPlanner planner=new ScanPlanner(); final ScanCycle cycle=new ScanCycle(); int scanFailures=0; volatile long lastScanSuccess=0;
         volatile long lastRestDuration=-1,lastRestAttemptDuration=-1,lastStreamLag=-1,lastScanDuration=-1,nextBulk=0;
         volatile long lastCycleCheck=-10000; volatile int bulkFailures=0; volatile String priorityError="",lastFailure="";
@@ -274,7 +274,7 @@ final class MarketFeed {
             @Override public void onClosed(WebSocket socket,int code,String reason){lost(socket,"أغلق البث "+code);}
             private void lost(WebSocket socket,String error){
                 synchronized(MarketFeed.this){
-                    if(valid(g)&&s.socket==socket){s.socket=null;s.lastStream=0;s.error="بث: "+error;}
+                    if(valid(g)&&s.socket==socket){s.socket=null;s.lastStream=0;s.connectFailures=Math.min(7,s.connectFailures+1);s.nextConnectAt=SystemClock.elapsedRealtime()+DataQuality.reconnectDelay(s.connectFailures);s.error="بث: "+error+" • إعادة المحاولة تدريجياً";}
                 }
             }
         });
