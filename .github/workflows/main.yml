@@ -1,12 +1,12 @@
-name: SmartTraderAI V4.5 Pro Reliability - Build and Test
+name: SmartTraderAI V5.0 Reliability - Build and Test
 on:
   workflow_dispatch:
   push:
-    branches: [smarttrader-v45]
+    branches: [smarttrader-v50]
 permissions:
   contents: read
 concurrency:
-  group: smarttrader-v45-${{ github.ref }}
+  group: smarttrader-v50-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
@@ -49,7 +49,7 @@ jobs:
       - name: Upload beta APK
         uses: actions/upload-artifact@v6
         with:
-          name: SmartTraderAI-V4.5-Pro-APK
+          name: SmartTraderAI-V5.0-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -97,6 +97,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: V4.5-Android-test-reports
+          name: V5.0-Android-test-reports
           path: app/build/reports/androidTests/
           if-no-files-found: ignore
