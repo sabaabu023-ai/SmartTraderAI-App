@@ -236,12 +236,21 @@ final class MarketFeed {
         }catch(Exception e){if(valid(g))s.error="قائمة الأزواج: "+e.getMessage();}
         if(!valid(g))return;
         now=SystemClock.elapsedRealtime();
-        if(s.socket==null||now-Math.max(s.connectedAt,s.lastStream)>20000){
+        if((s.socket==null&&now>=s.nextConnectAt)||(s.socket!=null&&now-Math.max(s.connectedAt,s.lastStream)>20000)){
             synchronized(this){
                 if(!valid(g))return;
-                if(s.socket!=null)s.socket.cancel();
-                s.socket=null;s.lastStream=0;s.connectedAt=now;s.attempt++;
-                connect(s,g);
+                if(s.socket!=null){
+                    s.socket.cancel();
+                    s.socket=null;
+                    s.lastStream=0;
+                    s.connectFailures=Math.min(7,s.connectFailures+1);
+                    s.nextConnectAt=now+DataQuality.reconnectDelay(s.connectFailures);
+                }
+                if(s.socket==null&&now>=s.nextConnectAt){
+                    s.connectedAt=now;
+                    s.attempt++;
+                    connect(s,g);
+                }
             }
         }
         boolean live=s.lastStream>0&&now-s.lastStream<STREAM_FRESH;
@@ -263,6 +272,11 @@ final class MarketFeed {
     }
     private void connect(State s,int g){
         s.socket=ws.newWebSocket(new Request.Builder().url(websocket(s)).build(),new WebSocketListener(){
+            @Override public void onOpen(WebSocket socket,Response response){
+                synchronized(MarketFeed.this){
+                    if(valid(g)&&s.socket==socket){s.connectFailures=0;s.nextConnectAt=0;s.error="";}
+                }
+            }
             @Override public void onMessage(WebSocket socket,String body){
                 if(!valid(g)||s.socket!=socket)return;
                 try{
